@@ -218,3 +218,41 @@ move, and drops queued items that are > 6 away. Over 12 entries → evict the fa
 → mark the game "no cover" for this session (placeholder, no retry). `saves_hint` is stat'ed only for
 the selected game, once per selection, on the loader thread; until known the line shows no
 "Saved game". Relative times come from `state.txt` last-played stamps vs. the RTC.
+
+## 5. Device report and CFW installers (Start › System)
+
+On every start the launcher writes `PSP/GAME/TUPRP/device.json` (the PC app reads it):
+
+```json
+{ "version": 1, "writer": "TUPRP Launcher 1.1", "time": "2026-11-29T14:05:00", "unix_time": 1795949946,
+  "model": {"code": 10, "generation": "11g", "name": "PSP Street (E1000)", "ram_mb": 64},
+  "firmware": {"version": "6.61", "devkit": "0x06060110"},
+  "cfw": {"name": "PRO", "family": "pro", "hen_version": 4099, "hen_minor": 0, "ark_loader": "",
+          "infinity": null, "permanent": false, "how": "Fast Recovery (run again after a reboot)"},
+  "memory": {"user_free_kb": 1800, "user_max_block_kb": 1500, "heap_kb": 0},
+  "battery": {"present": true, "percent": 82, "charging": false, "ac_power": true},
+  "memory_stick": {"free_mb": 1459, "total_mb": 7400}, "emulator": false }
+```
+
+Sources (src/device_psp.c), user mode only: `sceKernelDevkitVersion`, `scePower*`, `sceKernelTotalFreeMemSize`,
+the RTC, and three **weak** imports the CFW exports itself: `SystemCtrlForUser` (sctrlHENGetVersion /
+MinorVersion, sctrlSEGetVersion, sctrlArkGetConfig NID 0xB00B1E55), `KUBridge` (kuKernelGetModel) and
+Infinity's `libinfinityUser` (infGetVersion). A function is called only when its stub was linked (syscall
+word not 0x15 / PPSSPP's 0xFFFFF) and a result of 0x8002013A counts as "not linked". `family`: ark (ARKConfig
+magic 0xB00B1E55), pro (0x1003 PRO-C, 0x1004 PRO-D), me, other, none (nothing linked = emulator), unknown.
+`permanent`: true for ARK exploit_id "cIPL"/"Infinity" or a loaded Infinity, false for ARK "Live" and
+PRO/ME without Infinity, null when it can't be told.
+
+`PSP/GAME/TUPRP/staged.json` (written by the PC app only) lists installers it put on the card:
+
+```json
+{ "version": 1, "items": [ {"action": "persist", "tool": "Infinity", "version": "2.0.3",
+  "eboot": "ms0:/PSP/GAME/UPDATE/EBOOT.PBP", "xmb_title": "Infinity", "min_battery": 75} ] }
+```
+
+`action`: `persist` (shown as "Make CFW permanent", only while `permanent` isn't true) or `update`
+("Update CFW"). An item shows only when its EBOOT exists. Choosing it opens a warning card; Cross starts
+the installer only with the charger connected and the battery at `min_battery` (never below 75 %), both
+re-read on the press. The installer is chain-loaded like a game (argv = its EBOOT only); it asks for its own
+confirmation before writing anything. If it can't be started the error card says to start it from the Game
+menu (`xmb_title`).

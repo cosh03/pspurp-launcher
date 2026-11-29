@@ -18,13 +18,14 @@
 #include "library.h"
 #include "covers.h"
 #include "launch.h"
+#include "device.h"
 
 PSP_MODULE_INFO("TUPRPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-2048);
 
 #ifndef TUPRP_VERSION
-#define TUPRP_VERSION "1.0"
+#define TUPRP_VERSION "1.1"
 #endif
 
 /* ---------------------------------------------------------------- colours */
@@ -106,7 +107,17 @@ static int old_filter;
 static unsigned filt_t0;
 static int filt_anim;
 
-enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR };
+enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM };
+#define SETTINGS_ROWS 3
+#define C_OK HEX(0x6DBE45, 255)
+#define C_WARN HEX(0xF2706B, 255)
+
+/* device report (device.json) and the installers the PC app staged (staged.json) */
+static DeviceInfo dev;
+static Staged staged;
+static const StagedItem *sys_actions[2];
+static int nsys_actions;
+static const StagedItem *confirm_item;
 static int panel, panel_closing, panel_row;
 static unsigned panel_t0;
 static char err_title[160], err_what[80], err_path[300];
@@ -139,7 +150,15 @@ static void logf_(const char *fmt, ...) {
 static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 1000); }
 
 /* ---------------------------------------------------------------- HOME */
+/* A game left with HOME -> "Quit game? Yes" and chain-loaded us: on hardware the system's quit request then also
+ * reaches the launcher a few seconds after it starts (launcher.log: "boot" then "exit (HOME)" 3-6 s later) and
+ * would drop to the XMB. So for a while after such a return the exit callback is ignored (logged). Players pass
+ * argv[1] = "tuprp-return=<reason>"; RetroArch cores pass nothing, so a recent launch counts too. */
+static volatile unsigned ignore_exit_until_ms;
+static volatile int exit_ignored;
+static unsigned ms_now(void);
 static int exit_callback(int a, int b, void *c) {
+	if (ms_now() < ignore_exit_until_ms) { exit_ignored++; return 0; }
 	exit_requested = 1;
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
 	sceKernelExitGame();
@@ -598,6 +617,130 @@ static float panel_alpha(void) {
 	return ease_out(t / 160.0f);
 }
 
+/* ---------------------------------------------------------------- System (Start › System) */
+static void refresh_device(void) {
+	char path[340];
+	device_collect(&dev, "TUPRP Launcher " TUPRP_VERSION, 0);
+	snprintf(path, sizeof path, "%s/device.json", own_dir);
+	int r = device_write(&dev, path);
+	extern unsigned device_stub_words[5][2];
+	logf_("stubs %08X:%08X %08X:%08X %08X:%08X %08X:%08X %08X:%08X", device_stub_words[0][0], device_stub_words[0][1],
+	      device_stub_words[1][0], device_stub_words[1][1], device_stub_words[2][0], device_stub_words[2][1],
+	      device_stub_words[3][0], device_stub_words[3][1], device_stub_words[4][0], device_stub_words[4][1]);
+	logf_("device %s fw=%08X hen=%d/%X ark=%s inf=%d batt=%d ac=%d write=%d", device_model_name(dev.model), dev.devkit,
+	      dev.hen_linked, (unsigned)dev.hen_version, dev.ark_linked ? dev.ark_exploit : "-", dev.inf_linked,
+	      dev.battery_percent, dev.ac_power, r);
+	/* installers the PC app put on the card */
+	nsys_actions = 0;
+	memset(&staged, 0, sizeof staged);
+	snprintf(path, sizeof path, "%s/staged.json", own_dir);
+	FILE *f = fopen(path, "r");
+	if (f) {
+		static char buf[4096];
+		int n = (int)fread(buf, 1, sizeof buf - 1, f);
+		fclose(f);
+		if (n > 0) staged_parse(&staged, buf, n);
+	}
+	char how[64];
+	int perm = device_permanence(&dev, how, sizeof how);
+	const StagedItem *p = staged_find(&staged, "persist"), *u = staged_find(&staged, "update");
+	if (p && perm != PERM_YES && path_exists(p->eboot)) sys_actions[nsys_actions++] = p;
+	if (u && path_exists(u->eboot)) sys_actions[nsys_actions++] = u;
+}
+
+static const char *action_label(const StagedItem *it) {
+	return !strcmp(it->action, "persist") ? "Make CFW permanent" : "Update CFW";
+}
+
+static void sys_line(float y, const char *label, const char *value, uint32_t vc, float a) {
+	char fit[200];
+	gfx_text(FACE_S, 56, baseline_top(FACE_S, y), label, col_alpha(C_MUTED, a), ALIGN_LEFT);
+	gfx_text(FACE_M, 176, baseline_top(FACE_M, y - 2), text_fit(FACE_M, value, 248, fit, sizeof fit), col_alpha(vc, a), ALIGN_LEFT);
+}
+
+static void draw_system_panel(float a, float rise, unsigned acc) {
+	char v[160], fw[16], cfw[64], how[64];
+	card(40, 20, 439, 251, acc, a, rise);
+	gfx_text(FACE_S, 56, baseline_mid(FACE_S, 36 + rise), "SYSTEM", col_alpha(C_MUTED, a), ALIGN_LEFT);
+	float y = 50 + rise;
+	int ram = device_ram_mb(dev.model);
+	if (ram) snprintf(v, sizeof v, "%s  \xC2\xB7  %d MB", device_model_name(dev.model), ram);
+	else snprintf(v, sizeof v, "%s", dev.emulator ? "Unknown (emulator?)" : "Unknown");
+	sys_line(y, "Model", v, C_TEXT, a);
+	device_firmware_text(dev.devkit, fw, sizeof fw);
+	sys_line(y += 22, "Firmware", fw, C_TEXT, a);
+	device_cfw_text(&dev, cfw, sizeof cfw);
+	sys_line(y += 22, "CFW", cfw, C_TEXT, a);
+	int perm = device_permanence(&dev, how, sizeof how);
+	snprintf(v, sizeof v, "%s%s%s", perm == PERM_YES ? "Yes" : perm == PERM_NO ? "No" : "Not sure",
+	         how[0] ? "  \xC2\xB7  " : "", how);
+	sys_line(y += 22, "Permanent", v, perm == PERM_YES ? C_OK : C_TEXT2, a);
+	if (dev.battery_percent >= 0)
+		snprintf(v, sizeof v, "%d %%%s", dev.battery_percent, dev.ac_power ? "  \xC2\xB7  charger connected" : "  \xC2\xB7  on battery");
+	else snprintf(v, sizeof v, "%s", dev.ac_power ? "No battery  \xC2\xB7  charger connected" : "Unknown");
+	sys_line(y += 22, "Battery", v, C_TEXT2, a);
+	if (dev.ms_total_mb > 0) snprintf(v, sizeof v, "%.1f GB free of %.1f GB", dev.ms_free_mb / 1024, dev.ms_total_mb / 1024);
+	else snprintf(v, sizeof v, "unknown");
+	sys_line(y += 22, "Memory Stick", v, C_TEXT2, a);
+	y += 30;
+	if (nsys_actions) {
+		for (int i = 0; i < nsys_actions; i++) {
+			float ry = y + i * 28;
+			if (i == panel_row) {
+				gfx_rect(52, ry, 376, 26, HEX(0xFFFFFF, (int)(31 * a)));
+				gfx_rect(52, ry + 4, 4, 18, with_alpha(acc, a));
+			}
+			snprintf(v, sizeof v, "%s  \xC2\xB7  %s %s", action_label(sys_actions[i]), sys_actions[i]->tool, sys_actions[i]->version);
+			char fit[200];
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, ry + 13), text_fit(FACE_M, v, 352, fit, sizeof fit),
+			         col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+		}
+		hint(ICON_CROSS, 232, 230 + rise, "Choose", a);
+	} else {
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), "TUPRP on your computer reads this from the", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 19), "memory stick (device.json).", col_alpha(C_MUTED, a), ALIGN_LEFT);
+	}
+	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
+}
+
+static int battery_ok(const StagedItem *it) {
+	return dev.ac_power && dev.battery_percent >= it->min_battery;
+}
+
+static void draw_confirm_panel(float a, float rise, unsigned acc) {
+	const StagedItem *it = confirm_item;
+	if (!it) return;
+	char v[200], fit[200];
+	card(40, 20, 439, 251, 0xF2706B, a, rise);
+	int persist = !strcmp(it->action, "persist");
+	gfx_text(FACE_L, 56, baseline_top(FACE_L, 32 + rise), persist ? "Make CFW permanent" : "Update CFW",
+	         col_alpha(C_TEXT, a), ALIGN_LEFT);
+	snprintf(v, sizeof v, "This starts %s %s. It changes the", it->tool, it->version);
+	const char *lines[6] = {
+		v,
+		"PSP's system files. If the power is cut while it",
+		"works, the PSP may no longer start.",
+		"Follow its screens: it asks again before it",
+		"writes. Keep the memory stick in.",
+		"",
+	};
+	float y = 64 + rise;
+	for (int i = 0; i < 5; i++, y += 20)
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), text_fit(FACE_S, lines[i], 368, fit, sizeof fit),
+		         col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+	y += 8;
+	int ok = battery_ok(it);
+	if (dev.battery_percent >= 0) snprintf(v, sizeof v, "Battery %d %%  \xC2\xB7  %s", dev.battery_percent, dev.ac_power ? "charger connected" : "charger NOT connected");
+	else snprintf(v, sizeof v, "Battery unknown  \xC2\xB7  %s", dev.ac_power ? "charger connected" : "charger NOT connected");
+	gfx_text(FACE_M, 56, baseline_top(FACE_M, y), v, col_alpha(ok ? C_OK : C_WARN, a), ALIGN_LEFT);
+	if (!ok) {
+		snprintf(v, sizeof v, "Connect the charger and charge to at least %d %% first.", it->min_battery);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 24), text_fit(FACE_S, v, 368, fit, sizeof fit), col_alpha(C_WARN, a), ALIGN_LEFT);
+	} else
+		hint(ICON_CROSS, 232, 230 + rise, "Start it", a);
+	hint(ICON_CIRCLE, 352, 230 + rise, "Cancel", a);
+}
+
 static void draw_panel(void) {
 	float a = panel_alpha();
 	float rise = 12 * (1 - a);
@@ -642,26 +785,31 @@ static void draw_panel(void) {
 	} else if (panel == P_SETTINGS) {
 		card(40, 32, 439, 247, acc, a, rise);
 		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 50 + rise), "SETTINGS", col_alpha(C_MUTED, a), ALIGN_LEFT);
-		for (int i = 0; i < 2; i++) {
+		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Reload library", "System"};
+		for (int i = 0; i < SETTINGS_ROWS; i++) {
 			float y = 64 + i * 28 + rise;
 			if (i == panel_row) {
 				gfx_rect(52, y, 376, 26, HEX(0xFFFFFF, (int)(31 * a)));
 				gfx_rect(52, y + 4, 4, 18, with_alpha(acc, a));
 			}
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 13), i == 0 ? "Show system badges" : "Reload library",
-			         col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 13), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			if (i == 0) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), st.badges ? "On" : "Off", col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			if (i == 2) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), device_model_name(dev.model), col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
-		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 134 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 160 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
 		char l0[64], l3[64];
 		snprintf(l0, sizeof l0, "TUPRP Launcher %s", TUPRP_VERSION);
 		snprintf(l3, sizeof l3, "Library  \xC2\xB7  %d game%s, %d system%s", lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
-		const char *lines[4] = {l0, "The Ultimate PSP Revival Project", ms_free, l3};
-		for (int i = 0; i < 4; i++)
-			if (lines[i][0]) gfx_text(FACE_M, 56, baseline_top(FACE_M, 146 + 20 * i + rise), lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+		const char *lines[3] = {l0, ms_free, l3};
+		for (int i = 0; i < 3; i++)
+			if (lines[i][0]) gfx_text(FACE_M, 56, baseline_top(FACE_M, 172 + 20 * i + rise), lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 230 + rise, "Close", a);
+	} else if (panel == P_SYSTEM) {
+		draw_system_panel(a, rise, acc);
+	} else if (panel == P_CONFIRM) {
+		draw_confirm_panel(a, rise, acc);
 	} else if (panel == P_ERROR) {
 		card(40, 76, 439, 195, acc, a, rise);
 		gfx_text(FACE_L, 56, baseline_top(FACE_L, 88 + rise), text_fit(FACE_L, err_title, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
@@ -753,6 +901,23 @@ static void do_launch(void) {
 	show_error(g, "The player did not start", err);
 }
 
+/* Starts a CFW installer the PC app staged. The installer itself asks before it writes anything. */
+static void start_installer(const StagedItem *it) {
+	char err[300];
+	logf_("installer %s %s %s: %s (battery %d, ac %d)", it->action, it->tool, it->version, it->eboot,
+	      dev.battery_percent, dev.ac_power);
+	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Starting the installer\xE2\x80\xA6", it->tool); gfx_end(); }
+	covers_shutdown();
+	const char *argv[1] = {it->eboot};
+	launch_eboot(own_dir, it->eboot, argv, 1, err, sizeof err);
+	covers_init(&lib, lib_dir);
+	snprintf(err_title, sizeof err_title, "Can't start %s", it->tool);
+	snprintf(err_what, sizeof err_what, "Start it from the Game menu instead");
+	snprintf(err_path, sizeof err_path, "%s", it->xmb_title[0] ? it->xmb_title : it->eboot);
+	logf_("installer failed: %s", err);
+	open_panel(P_ERROR, 0);
+}
+
 /* ---------------------------------------------------------------- input */
 typedef struct { unsigned held, pressed; int rep_lr, rep_ud; } Input;
 static unsigned lr_t0, lr_next, ud_next;
@@ -801,7 +966,25 @@ static void handle_input(const Input *in) {
 			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) close_panel();
 			return;
 		}
-		int rows = panel == P_DETAILS ? SORT_COUNT : 2;
+		if (panel == P_SYSTEM) {
+			if (nsys_actions && in->rep_ud) panel_row = (panel_row + in->rep_ud + nsys_actions) % nsys_actions;
+			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) { open_panel(P_SETTINGS, 2); return; }
+			if (nsys_actions && (in->pressed & PSP_CTRL_CROSS)) {
+				confirm_item = sys_actions[panel_row];
+				refresh_device();    /* battery and charger as they are now */
+				open_panel(P_CONFIRM, 0);
+			}
+			return;
+		}
+		if (panel == P_CONFIRM) {
+			if (in->pressed & PSP_CTRL_CIRCLE) { open_panel(P_SYSTEM, 0); return; }
+			if ((in->pressed & PSP_CTRL_CROSS) && confirm_item) {
+				refresh_device();
+				if (battery_ok(confirm_item)) start_installer(confirm_item);
+			}
+			return;
+		}
+		int rows = panel == P_DETAILS ? SORT_COUNT : SETTINGS_ROWS;
 		if (in->rep_ud) panel_row = (panel_row + in->rep_ud + rows) % rows;
 		if (in->pressed & PSP_CTRL_CIRCLE) close_panel();
 		if (panel == P_DETAILS) {
@@ -826,6 +1009,10 @@ static void handle_input(const Input *in) {
 				load_library();
 				covers_init(&lib, lib_dir);
 				close_panel();
+			}
+			if (panel_row == 2 && (in->pressed & PSP_CTRL_CROSS)) {
+				refresh_device();
+				open_panel(P_SYSTEM, 0);
 			}
 		}
 		return;
@@ -870,21 +1057,36 @@ int main(int argc, char *argv[]) {
 		if (f) { fseek(f, 0, SEEK_END); n = ftell(f); fclose(f); }
 		if (n > 32 * 1024) remove(log_path);
 	}
-	logf_("boot %s argv0=%s argc=%d", TUPRP_VERSION, own_eboot, argc);
+	const char *ret_tag = argc > 1 && argv[1] && !strncmp(argv[1], "tuprp-return=", 13) ? argv[1] + 13 : NULL;
+	if (ret_tag && !strcmp(ret_tag, "home")) ignore_exit_until_ms = ms_now() + 15000;
+	logf_("boot %s argv0=%s argc=%d%s%s", TUPRP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
 	load_library();
 	logf_("library %d (0 ok, -1 missing, -2 bad, -3 no memory): %d games, last=%s", lib_status, lib.count, st.last);
+	if (!ret_tag) {   /* back from a RetroArch core (no tag) shortly after a launch: same guard, 10 s */
+		for (int i = 0; i < lib.count; i++)
+			if (!strcmp(lib.games[i].id, st.last) && lib.games[i].played && time(NULL) - (time_t)lib.games[i].played < 12 * 3600) {
+				if (!ignore_exit_until_ms) ignore_exit_until_ms = ms_now() + 10000;
+				break;
+			}
+	}
 	covers_init(&lib, lib_dir);
+	refresh_device();
 
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 	gfx_init();
 	boot_t0 = ms_now();
 
+	int ignored_logged = 0;
 	while (!exit_requested) {
 		now_ms = ms_now();
+		if (exit_ignored != ignored_logged) {
+			ignored_logged = exit_ignored;
+			logf_("exit request ignored (%d), left over from the game's HOME quit", ignored_logged);
+		}
 		covers_frame();
 		Input in;
 		read_input(&in);
