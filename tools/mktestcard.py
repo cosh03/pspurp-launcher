@@ -128,6 +128,18 @@ if (MS / 'Ako').exists():
 add('missing-game', 'A Game That Was Deleted', 'nes', 'ms0:/PSP/GAME/RetroArch/cores/quicknes_libretro.PBP',
     [f'{M0}/games/missing-game/missing.nes'], argv0='ms0:/PSP/GAME/RetroArch/EBOOT.PBP', info='NES')
 
+# stress: BIG=n adds n extra entries (covers are copies, so each one is really loaded)
+srcs = [p for p in (T / 'library/covers').glob('*.png')]
+for i in range(int(os.environ.get('BIG', '0'))):
+    gid = f'stress-{i:03d}'
+    if srcs:
+        shutil.copy(srcs[i % len(srcs)], T / 'library/covers' / f'{gid}.png')
+    sysn = ['rpgmaker', 'gba', 'gb', 'gbc', 'nes', 'pico8', 'bitsy', 'love'][i % 8]
+    add(gid, f'Stress Test Game Number {i:03d} With A Long Title', sysn, f'{M0}/players/x/EBOOT.PBP', ['ms0:/x'],
+        info='stress entry')
+    if i % 5 == 4:
+        (T / 'library/covers' / f'{gid}.png').unlink(missing_ok=True)
+
 (T / 'library').mkdir(parents=True, exist_ok=True)
 (T / 'library/index.json').write_text(json.dumps({'version': 1, 'games': games}, ensure_ascii=False, indent=1))
 print(f'{T}: {len(games)} games;', ', '.join(sorted(p.name for p in (T / "players").iterdir())))
