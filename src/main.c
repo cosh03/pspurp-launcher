@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
+#include <stdarg.h>
 #include "gfx.h"
 #include "font_data.h"
 #include "library.h"
@@ -118,6 +119,22 @@ static int save_checked_for = -1;   /* game index whose saves_hint was checked *
 static unsigned settle_t0;
 
 static char ms_free[80];
+
+/* launcher.log next to the EBOOT: one line per boot / launch / error (opened and closed each time, so
+ * it survives a crash; started fresh when it grows past 32 KB) */
+static char log_path[300];
+static void logf_(const char *fmt, ...) {
+	FILE *f = fopen(log_path, "a");
+	if (!f) return;
+	time_t t = time(NULL);
+	fprintf(f, "%lu ", (unsigned long)t);
+	va_list ap;
+	va_start(ap, fmt);
+	vfprintf(f, fmt, ap);
+	va_end(ap);
+	fputc('\n', f);
+	fclose(f);
+}
 
 static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 1000); }
 
@@ -691,6 +708,7 @@ static void close_panel(void) {
 }
 
 static void show_error(const Game *g, const char *what, const char *path) {
+	logf_("error %s: %s %s", g->id, what, path ? path : "");
 	snprintf(err_title, sizeof err_title, "Can't start %s", g->title);
 	snprintf(err_what, sizeof err_what, "%s", what);
 	snprintf(err_path, sizeof err_path, "%s", path ? path : "");
@@ -726,6 +744,7 @@ static void do_launch(void) {
 	argv[argc++] = g->argv0;
 	for (int i = 0; i < g->nargs; i++) argv[argc++] = g->args[i];
 	argv[argc++] = own_eboot;
+	logf_("launch %s: %s argv0=%s arg1=%s return=%s", g->id, g->eboot, argv[0], g->nargs ? g->args[0] : "-", own_eboot);
 	char err[300];
 	launch_eboot(own_dir, g->eboot, argv, argc, err, sizeof err);
 	/* only here on failure */
@@ -844,10 +863,19 @@ int main(int argc, char *argv[]) {
 	if (s) *s = 0;
 	snprintf(state_path, sizeof state_path, "%s/state.txt", own_dir);
 
+	snprintf(log_path, sizeof log_path, "%s/launcher.log", own_dir);
+	{
+		FILE *f = fopen(log_path, "r");
+		long n = 0;
+		if (f) { fseek(f, 0, SEEK_END); n = ftell(f); fclose(f); }
+		if (n > 32 * 1024) remove(log_path);
+	}
+	logf_("boot %s argv0=%s argc=%d", TUPRP_VERSION, own_eboot, argc);
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
 	load_library();
+	logf_("library %d (0 ok, -1 missing, -2 bad, -3 no memory): %d games, last=%s", lib_status, lib.count, st.last);
 	covers_init(&lib, lib_dir);
 
 	sceCtrlSetSamplingCycle(0);
@@ -893,6 +921,7 @@ int main(int argc, char *argv[]) {
 		if (starting && now_ms - start_t0 >= 260) do_launch();
 	}
 	if (lib.count) state_save(&st, &lib, state_path);
+	logf_("exit (HOME)");
 	covers_shutdown();
 	gfx_term();
 	sceKernelExitGame();

@@ -19,7 +19,9 @@ PLAYERS = {  # system dir -> (EBOOT, extra files/dirs to link next to it)
     'easyrpg': (os.environ.get('ERPG_EBOOT', str(H / 'player-tuprp-EBOOT.PBP')), []),
     'pico8': (str(H / 'fake08/platform/psp/EBOOT.PBP'), []),
     'bitsy': (str(H / 'bitsy-psp/EBOOT.PBP'), []),
-    'love': (os.environ.get('LOVE_EBOOT', str(H / 'love-tuprp/EBOOT.PBP')), os.environ.get('LOVE_FILES', '').split()),
+    'love': (str(H / 'love-tuprp/EBOOT.PBP'), [str(p) for p in (H / 'love-tuprp').iterdir()
+                                                 if p.name not in ('EBOOT.PBP', 'chaintest-EBOOT.PBP')]
+             if (H / 'love-tuprp').exists() else []),
 }
 
 
@@ -125,8 +127,8 @@ if (MS / 'Ako').exists():
     (T / 'games/ako/EBOOT.PBP').unlink(missing_ok=True)
     add('ako', 'Ako', 'rpgmaker', f'{M0}/players/easyrpg/EBOOT.PBP', [f'{M0}/games/ako'],
         cover_img=pic_from_eboot(MS / 'Ako/EBOOT.PBP'), saves=f'{M0}/games/ako/Save01.lsd', info='EasyRPG game')
-add('missing-game', 'A Game That Was Deleted', 'nes', 'ms0:/PSP/GAME/RetroArch/cores/quicknes_libretro.PBP',
-    [f'{M0}/games/missing-game/missing.nes'], argv0='ms0:/PSP/GAME/RetroArch/EBOOT.PBP', info='NES')
+add('missing-game', 'A Game That Was Deleted', 'gb', 'ms0:/PSP/GAME/RetroArch/cores/gpsp_libretro.PBP',
+    [f'{M0}/games/missing-game/missing.gb'], argv0='ms0:/PSP/GAME/RetroArch/EBOOT.PBP', info='ROM file deleted on purpose')
 
 # stress: BIG=n adds n extra entries (covers are copies, so each one is really loaded)
 srcs = [p for p in (T / 'library/covers').glob('*.png')]
