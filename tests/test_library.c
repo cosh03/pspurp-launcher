@@ -1,0 +1,93 @@
+/* Host test (gcc): index.json parsing, views, state round trip. Run: tests/run.sh */
+#include "../src/library.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *J =
+"{ \"version\": 1, \"games\": [\n"
+" {\"id\":\"yume-nikki\",\"title\":\"Yume Nikki\",\"system\":\"rpgmaker\",\"cover\":\"covers/yume-nikki.png\",\n"
+"  \"launch\":{\"eboot\":\"ms0:/PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP\",\"args\":[\"ms0:/PSP/GAME/TUPRP/games/yume-nikki\"]},\n"
+"  \"saves_hint\":\"ms0:/x/Save01.lsd\",\"added\":100,\"info\":\"RPG Maker 2003 \\u00b7 58 MB\"},\n"
+" {\"id\":\"goodboy\",\"title\":\"The \\\"Goodboy\\\" Galaxy\",\"system\":\"gba\",\"cover\":\"covers/goodboy.png\",\n"
+"  \"launch\":{\"eboot\":\"ms0:/PSP/GAME/RetroArch/cores/gpsp_libretro.PBP\",\"argv0\":\"ms0:/PSP/GAME/RetroArch/EBOOT.PBP\",\"args\":[\"ms0:/g.gba\"]},\n"
+"  \"added\":300, \"extra\": {\"nested\": [1, 2, {\"a\": null}]}, \"flag\": true},\n"
+" {\"id\":\"love1\",\"title\":\"L\\u00d6VE \\ud83d\\ude00 game\",\"system\":\"love\",\"launch\":{\"eboot\":\"e\",\"args\":[]},\"added\":200},\n"
+" {\"id\":\"weird\",\"system\":\"dos\",\"launch\":{\"eboot\":\"x\",\"args\":[\"a\",\"b\"]}},\n"
+" {\"title\":\"no id - skipped\"},\n"
+" {\"id\":\"gbc1\",\"title\":\"a pocket game\",\"system\":\"gbc\",\"launch\":{\"eboot\":\"x\"}}\n"
+"]}";
+
+int main(void) {
+	Library lib;
+	int r = library_parse(&lib, J, (int)strlen(J));
+	assert(r == LIB_OK);
+	assert(lib.count == 5);
+	Game *y = &lib.games[0], *g = &lib.games[1], *l = &lib.games[2], *w = &lib.games[3], *c = &lib.games[4];
+	assert(!strcmp(y->id, "yume-nikki") && y->sys == SYS_RPGMAKER);
+	assert(!strcmp(y->argv0, y->eboot));
+	assert(y->nargs == 1 && !strcmp(y->args[0], "ms0:/PSP/GAME/TUPRP/games/yume-nikki"));
+	assert(!strcmp(y->info, "RPG Maker 2003 \xC2\xB7 58 MB"));
+	assert(!strcmp(g->title, "The \"Goodboy\" Galaxy"));
+	assert(!strcmp(g->argv0, "ms0:/PSP/GAME/RetroArch/EBOOT.PBP") && g->added == 300);
+	assert(!strcmp(l->title, "L\xC3\x96VE \xF0\x9F\x98\x80 game") && l->nargs == 0);
+	assert(w->sys == SYS_OTHER && !strcmp(w->title, "weird") && w->nargs == 2);
+	assert(c->sys == SYS_GBGBC && c->cover[0] == 0);
+
+	int idx[16], n;
+	n = library_view(&lib, -1, SORT_TITLE, idx);
+	assert(n == 5);
+	/* "The Goodboy" sorts under G, "a pocket game" under p */
+	const char *order[] = {"\"Goodboy\" Galaxy", "L", "pocket", "weird", "Yume"};
+	(void)order;
+	assert(!strcmp(lib.games[idx[0]].id, "goodboy"));
+	assert(!strcmp(lib.games[idx[1]].id, "love1"));
+	assert(!strcmp(lib.games[idx[2]].id, "gbc1"));
+	assert(!strcmp(lib.games[idx[3]].id, "weird"));
+	assert(!strcmp(lib.games[idx[4]].id, "yume-nikki"));
+	n = library_view(&lib, SYS_GBA, SORT_TITLE, idx);
+	assert(n == 1 && idx[0] == 1);
+	n = library_view(&lib, -1, SORT_ADDED, idx);
+	assert(idx[0] == 1 && idx[1] == 2 && idx[2] == 0);
+
+	State st;
+	state_defaults(&st);
+	strcpy(st.last, "love1");
+	st.filter = SYS_LOVE; st.sort = SORT_SYSTEM; st.badges = 0;
+	lib.games[2].played = 5000; lib.games[0].played = 4000;
+	assert(state_save(&st, &lib, "/tmp/tuprp-state-test.txt") == 0);
+	lib.games[2].played = lib.games[0].played = 0;
+	State st2;
+	assert(state_load(&st2, &lib, "/tmp/tuprp-state-test.txt") == 0);
+	assert(!strcmp(st2.last, "love1") && st2.filter == SYS_LOVE && st2.sort == SORT_SYSTEM && st2.badges == 0);
+	assert(lib.games[2].played == 5000 && lib.games[0].played == 4000);
+	n = library_view(&lib, -1, SORT_RECENT, idx);
+	assert(idx[0] == 2 && idx[1] == 0 && idx[2] == 1);
+
+	/* bad input never crashes */
+	const char *bad[] = {"", "{", "[1,2", "{\"games\": 5}", "{\"games\": [", "}}}", "{\"games\":[{\"id\":\"x\"", "\"str"};
+	for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {
+		Library b;
+		r = library_parse(&b, bad[i], (int)strlen(bad[i]));
+		assert(r != LIB_OK || b.count <= 1);
+		library_free(&b);
+	}
+	/* 200 games */
+	char *big = malloc(200 * 300 + 64), *p = big;
+	p += sprintf(p, "{\"games\":[");
+	for (int i = 0; i < 200; i++)
+		p += sprintf(p, "%s{\"id\":\"g%d\",\"title\":\"Game %03d\",\"system\":\"nes\",\"cover\":\"covers/g%d.png\",\"launch\":{\"eboot\":\"e\",\"args\":[\"a%d\"]},\"added\":%d}",
+		             i ? "," : "", i, 199 - i, i, i, i);
+	p += sprintf(p, "]}");
+	Library L2;
+	assert(library_parse(&L2, big, (int)(p - big)) == LIB_OK && L2.count == 200);
+	static int bigidx[200];
+	n = library_view(&L2, SYS_NES, SORT_TITLE, bigidx);
+	assert(n == 200 && !strcmp(L2.games[bigidx[0]].title, "Game 000") && !strcmp(L2.games[bigidx[0]].id, "g199"));
+	library_free(&L2);
+	free(big);
+	library_free(&lib);
+	printf("test_library: ok\n");
+	return 0;
+}

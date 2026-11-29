@@ -1,0 +1,220 @@
+/* The game library (library/index.json) and the launcher state (state.txt). Platform-neutral C. MIT. */
+#include "library.h"
+#include "json.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const struct { const char *name; int sys; } SYSTEMS[] = {
+	{"rpgmaker", SYS_RPGMAKER}, {"gba", SYS_GBA}, {"gb", SYS_GBGBC}, {"gbc", SYS_GBGBC},
+	{"nes", SYS_NES}, {"pico8", SYS_PICO8}, {"bitsy", SYS_BITSY}, {"love", SYS_LOVE},
+};
+static const char *LABELS[SYS_COUNT] = {"RPG Maker", "GBA", "GB / GBC", "NES", "PICO-8", "Bitsy", "L\xC3\x96VE", "Other"};
+
+int system_of(const char *name) {
+	for (unsigned i = 0; i < sizeof SYSTEMS / sizeof SYSTEMS[0]; i++)
+		if (!strcmp(name, SYSTEMS[i].name)) return SYSTEMS[i].sys;
+	return SYS_OTHER;
+}
+
+const char *system_label(int sys) {
+	return sys >= 0 && sys < SYS_COUNT ? LABELS[sys] : "All";
+}
+
+static char *arena_put(char **ap, char *end, const char *s, const jtok *k) {
+	char *a = *ap;
+	int room = (int)(end - a);
+	if (room <= 1) return NULL;
+	int l = json_str(s, k, a, room);
+	*ap = a + l + 1;
+	return a;
+}
+
+void library_free(Library *lib) {
+	free(lib->games);
+	free(lib->arena);
+	memset(lib, 0, sizeof *lib);
+}
+
+int library_parse(Library *lib, const char *s, int len) {
+	memset(lib, 0, sizeof *lib);
+	int max = len / 2 + 16;
+	jtok *t = malloc(sizeof(jtok) * max);
+	if (!t) return LIB_NOMEM;
+	int n = json_parse(s, len, t, max);
+	if (n <= 0 || t[0].type != J_OBJ) { free(t); return n == JSON_NOMEM ? LIB_NOMEM : LIB_BAD; }
+	int games = json_get(s, t, n, 0, "games");
+	if (games < 0 || t[games].type != J_ARR) { free(t); return LIB_BAD; }
+	int count = t[games].size;
+	lib->games = calloc(count ? count : 1, sizeof(Game));
+	lib->arena = malloc(len + 64);
+	if (!lib->games || !lib->arena) { free(t); library_free(lib); return LIB_NOMEM; }
+	char *ap = lib->arena, *aend = lib->arena + len + 64;
+	static const char empty[] = "";
+	int i = games + 1;
+	for (int g = 0; g < count && i < n; g++, i = json_next(t, n, i)) {
+		if (t[i].type != J_OBJ) continue;
+		Game *G = &lib->games[lib->count];
+		int k;
+		memset(G, 0, sizeof *G);
+		G->save_state = -1;
+		if ((k = json_get(s, t, n, i, "id")) < 0) continue;
+		json_str(s, &t[k], G->id, sizeof G->id);
+		if (!G->id[0]) continue;
+		if ((k = json_get(s, t, n, i, "system")) >= 0) json_str(s, &t[k], G->system, sizeof G->system);
+		G->sys = system_of(G->system);
+		G->title = (k = json_get(s, t, n, i, "title")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : NULL;
+		if (!G->title || !G->title[0]) G->title = G->id;
+		G->cover = (k = json_get(s, t, n, i, "cover")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : empty;
+		G->saves_hint = (k = json_get(s, t, n, i, "saves_hint")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : empty;
+		G->info = (k = json_get(s, t, n, i, "info")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : empty;
+		if ((k = json_get(s, t, n, i, "added")) >= 0) G->added = (unsigned)json_int(s, &t[k], 0);
+		int L = json_get(s, t, n, i, "launch");
+		G->eboot = G->argv0 = empty;
+		if (L >= 0 && t[L].type == J_OBJ) {
+			if ((k = json_get(s, t, n, L, "eboot")) >= 0) G->eboot = arena_put(&ap, aend, s, &t[k]);
+			if ((k = json_get(s, t, n, L, "argv0")) >= 0) G->argv0 = arena_put(&ap, aend, s, &t[k]);
+			int A = json_get(s, t, n, L, "args");
+			if (A >= 0 && t[A].type == J_ARR) {
+				int j = A + 1;
+				for (int m = 0; m < t[A].size && j < n; m++, j = json_next(t, n, j))
+					if (G->nargs < MAX_ARGS && (t[j].type == J_STR || t[j].type == J_PRIM))
+						G->args[G->nargs++] = arena_put(&ap, aend, s, &t[j]);
+			}
+		}
+		if (!G->eboot) G->eboot = empty;
+		if (!G->argv0 || !G->argv0[0]) G->argv0 = G->eboot;
+		for (int m = 0; m < G->nargs; m++) if (!G->args[m]) G->args[m] = empty;
+		if (!G->cover) G->cover = empty;
+		if (!G->saves_hint) G->saves_hint = empty;
+		if (!G->info) G->info = empty;
+		lib->count++;
+	}
+	free(t);
+	return LIB_OK;
+}
+
+int library_load(Library *lib, const char *path) {
+	memset(lib, 0, sizeof *lib);
+	FILE *f = fopen(path, "rb");
+	if (!f) return LIB_MISSING;
+	fseek(f, 0, SEEK_END);
+	long len = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (len <= 0 || len > 4 * 1024 * 1024) { fclose(f); return LIB_BAD; }
+	char *buf = malloc(len + 1);
+	if (!buf) { fclose(f); return LIB_NOMEM; }
+	long got = (long)fread(buf, 1, len, f);
+	fclose(f);
+	buf[got] = 0;
+	int r = library_parse(lib, buf, (int)got);
+	free(buf);
+	return r;
+}
+
+/* ---- sorting ---- */
+
+static const char *skip_article(const char *s) {
+	if (!strncasecmp(s, "the ", 4)) return s + 4;
+	if (!strncasecmp(s, "a ", 2)) return s + 2;
+	return s;
+}
+
+int title_cmp(const char *a, const char *b) {
+	a = skip_article(a);
+	b = skip_article(b);
+	for (;; a++, b++) {
+		int ca = tolower((unsigned char)*a), cb = tolower((unsigned char)*b);
+		if (ca != cb || !ca) return ca - cb;
+	}
+}
+
+static const Library *g_lib;
+static int g_sort;
+
+static int cmp(const void *pa, const void *pb) {
+	const Game *a = &g_lib->games[*(const int *)pa], *b = &g_lib->games[*(const int *)pb];
+	int r = 0;
+	switch (g_sort) {
+	case SORT_RECENT:
+		if (a->played != b->played) return a->played > b->played ? -1 : 1;
+		if (a->added != b->added) return a->added > b->added ? -1 : 1;
+		break;
+	case SORT_ADDED:
+		if (a->added != b->added) return a->added > b->added ? -1 : 1;
+		break;
+	case SORT_SYSTEM:
+		if (a->sys != b->sys) return a->sys - b->sys;
+		break;
+	}
+	r = title_cmp(a->title, b->title);
+	if (!r) r = strcmp(a->id, b->id);
+	return r;
+}
+
+static const char *SORTS[SORT_COUNT] = {"Recently played", "Title A\xE2\x80\x93Z", "Recently added", "System"};
+const char *sort_label(int sort) { return sort >= 0 && sort < SORT_COUNT ? SORTS[sort] : ""; }
+
+int library_view(const Library *lib, int filter, int sort, int *out) {
+	int n = 0;
+	for (int i = 0; i < lib->count; i++)
+		if (filter < 0 || lib->games[i].sys == filter) out[n++] = i;
+	g_lib = lib;
+	g_sort = sort;
+	qsort(out, n, sizeof *out, cmp);
+	return n;
+}
+
+/* ---- state.txt ----
+ *   last=<id>
+ *   filter=<-1..SYS_COUNT-1>
+ *   sort=<n>
+ *   badges=<0|1>
+ *   played=<id> <unix time>     (one line per game) */
+
+void state_defaults(State *st) {
+	memset(st, 0, sizeof *st);
+	st->filter = -1;
+	st->sort = SORT_RECENT;
+	st->badges = 0;
+}
+
+int state_load(State *st, Library *lib, const char *path) {
+	state_defaults(st);
+	FILE *f = fopen(path, "r");
+	if (!f) return -1;
+	char line[160];
+	while (fgets(line, sizeof line, f)) {
+		char *e = line + strlen(line);
+		while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
+		char *eq = strchr(line, '=');
+		if (!eq) continue;
+		*eq = 0;
+		const char *v = eq + 1;
+		if (!strcmp(line, "last")) snprintf(st->last, sizeof st->last, "%s", v);
+		else if (!strcmp(line, "filter")) { st->filter = atoi(v); if (st->filter < -1 || st->filter >= SYS_COUNT) st->filter = -1; }
+		else if (!strcmp(line, "sort")) { st->sort = atoi(v); if (st->sort < 0 || st->sort >= SORT_COUNT) st->sort = 0; }
+		else if (!strcmp(line, "badges")) st->badges = atoi(v) != 0;
+		else if (!strcmp(line, "played") && lib) {
+			char id[40];
+			unsigned tm = 0;
+			if (sscanf(v, "%39s %u", id, &tm) == 2)
+				for (int i = 0; i < lib->count; i++)
+					if (!strcmp(lib->games[i].id, id)) { lib->games[i].played = tm; break; }
+		}
+	}
+	fclose(f);
+	return 0;
+}
+
+int state_save(const State *st, const Library *lib, const char *path) {
+	FILE *f = fopen(path, "w");
+	if (!f) return -1;
+	fprintf(f, "last=%s\nfilter=%d\nsort=%d\nbadges=%d\n", st->last, st->filter, st->sort, st->badges);
+	if (lib)
+		for (int i = 0; i < lib->count; i++)
+			if (lib->games[i].played) fprintf(f, "played=%s %u\n", lib->games[i].id, lib->games[i].played);
+	fclose(f);
+	return 0;
+}

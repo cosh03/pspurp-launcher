@@ -1,0 +1,900 @@
+/* TUPRP launcher: the PSP home screen with game covers (see DESIGN.md section 4). MIT.
+ * Starts every system's games through their players (launch protocol in DESIGN.md section 2) and
+ * is started again by them when the game quits. */
+#include <pspkernel.h>
+#include <pspctrl.h>
+#include <psppower.h>
+#include <pspsdk.h>
+#include <pspiofilemgr.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <math.h>
+#include "gfx.h"
+#include "font_data.h"
+#include "library.h"
+#include "covers.h"
+#include "launch.h"
+
+PSP_MODULE_INFO("TUPRPLauncher", 0, 1, 0);
+PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
+PSP_HEAP_SIZE_KB(-2048);
+
+#ifndef TUPRP_VERSION
+#define TUPRP_VERSION "1.0"
+#endif
+
+/* ---------------------------------------------------------------- colours */
+#define C_TEXT HEX(0xF2F4F7, 255)
+#define C_TEXT2 HEX(0xAEB6C4, 255)
+#define C_MUTED HEX(0x8A93A3, 255)
+#define C_PANEL HEX(0x1E222B, 245)
+#define BG_TOP 0x171A21
+#define BG_BOTTOM 0x0B0D11
+
+typedef struct { const char *raw, *shortname, *longname; unsigned rgb; } SysInfo;
+static const SysInfo SYSINFO[] = {
+	{"rpgmaker", "RPG Maker", "RPG Maker 2000/2003", 0x4F8EF7},
+	{"gba", "GBA", "Game Boy Advance", 0x8E6CF7},
+	{"gb", "GB", "Game Boy", 0x6DBE45},
+	{"gbc", "GBC", "Game Boy Color", 0x2BB3C0},
+	{"nes", "NES", "NES", 0xE4473F},
+	{"pico8", "PICO-8", "PICO-8", 0xFFA300},
+	{"bitsy", "Bitsy", "Bitsy", 0xF2C94C},
+	{"love", "L\xC3\x96VE", "L\xC3\x96VE", 0xE8558F},
+};
+static const SysInfo *sysinfo(const char *raw) {
+	for (unsigned i = 0; i < sizeof SYSINFO / sizeof *SYSINFO; i++)
+		if (!strcmp(raw, SYSINFO[i].raw)) return &SYSINFO[i];
+	return NULL;
+}
+static unsigned game_rgb(const Game *g) { const SysInfo *s = sysinfo(g->system); return s ? s->rgb : 0x6B7280; }
+static const char *game_short(const Game *g) { const SysInfo *s = sysinfo(g->system); return s ? s->shortname : g->system; }
+static const char *game_long(const Game *g) { const SysInfo *s = sysinfo(g->system); return s ? s->longname : g->system; }
+
+/* filters: All, then SYS_* order */
+static const int FILTERS[] = {-1, SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_BITSY, SYS_LOVE};
+#define NFILTERS 8
+static const char *filter_label(int f) { return f < 0 ? "All" : system_label(f); }
+static unsigned filter_rgb(int f) {
+	static const unsigned c[] = {0x4F8EF7, 0x8E6CF7, 0x6DBE45, 0xE4473F, 0xFFA300, 0xF2C94C, 0xE8558F, 0x6B7280};
+	return f < 0 || f >= SYS_COUNT ? 0xE6E8EC : c[f];
+}
+
+static uint32_t with_alpha(unsigned rgb, float a) {
+	if (a < 0) a = 0;
+	if (a > 1) a = 1;
+	return HEX(rgb, (int)(a * 255 + 0.5f));
+}
+static uint32_t col_alpha(uint32_t c, float a) {
+	if (a < 0) a = 0;
+	if (a > 1) a = 1;
+	return (c & 0x00FFFFFF) | ((uint32_t)((c >> 24) * a + 0.5f) << 24);
+}
+static unsigned mix_rgb(unsigned a, unsigned b, float t) {
+	int r = ((a >> 16) & 255) + (int)((((int)((b >> 16) & 255)) - (int)((a >> 16) & 255)) * t);
+	int g = ((a >> 8) & 255) + (int)((((int)((b >> 8) & 255)) - (int)((a >> 8) & 255)) * t);
+	int bl = (a & 255) + (int)((((int)(b & 255)) - (int)(a & 255)) * t);
+	return (unsigned)(r << 16 | g << 8 | bl);
+}
+static float clamp01(float t) { return t < 0 ? 0 : t > 1 ? 1 : t; }
+static float ease_out(float t) { t = clamp01(t); float u = 1 - t; return 1 - u * u * u; }
+
+/* ---------------------------------------------------------------- app state */
+static volatile int exit_requested;
+static char own_dir[300], own_eboot[300], lib_dir[300], state_path[300];
+static Library lib;
+static int lib_status = LIB_MISSING;
+static State st;
+static int *view, nview;          /* indices into lib.games for the current filter + sort */
+static int sel;                   /* index into view */
+static float pos, pos_from;       /* animated selection */
+static unsigned pos_t0, pos_dur = 180;
+static unsigned now_ms;
+
+static int text_game = -1, text_prev = -1;  /* title/info crossfade */
+static unsigned text_t0;
+static unsigned glow_from = 0xE6E8EC, glow_to = 0xE6E8EC, glow_t0;
+
+/* filter slide */
+static int *old_view, old_nview, filt_dir;
+static float old_pos;
+static int old_filter;
+static unsigned filt_t0;
+static int filt_anim;
+
+enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR };
+static int panel, panel_closing, panel_row;
+static unsigned panel_t0;
+static char err_title[160], err_what[80], err_path[300];
+
+static int starting;
+static unsigned start_t0;
+static unsigned boot_t0;
+
+static int save_checked_for = -1;   /* game index whose saves_hint was checked */
+static unsigned settle_t0;
+
+static char ms_free[80];
+
+static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 1000); }
+
+/* ---------------------------------------------------------------- HOME */
+static int exit_callback(int a, int b, void *c) {
+	exit_requested = 1;
+	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
+	sceKernelExitGame();
+	return 0;
+}
+static int callback_thread(SceSize args, void *argp) {
+	int cbid = sceKernelCreateCallback("tuprp exit", exit_callback, NULL);
+	sceKernelRegisterExitCallback(cbid);
+	sceKernelSleepThreadCB();
+	return 0;
+}
+
+/* ---------------------------------------------------------------- library view */
+static int filter_count(int f) {
+	if (f < 0) return lib.count;
+	int n = 0;
+	for (int i = 0; i < lib.count; i++) n += lib.games[i].sys == f;
+	return n;
+}
+
+static Game *cur_game(void) { return nview ? &lib.games[view[sel]] : NULL; }
+
+static void set_selection(int s, unsigned dur) {
+	if (s < 0) s = 0;
+	if (s >= nview) s = nview - 1;
+	if (s < 0) s = 0;
+	pos_from = pos;
+	pos_t0 = now_ms;
+	pos_dur = dur;
+	if (s != sel || !nview) {
+		sel = s;
+		settle_t0 = now_ms;
+	}
+	int g = nview ? view[sel] : -1;
+	if (g != text_game) {
+		text_prev = text_game;
+		text_game = g;
+		text_t0 = now_ms;
+		unsigned c = g >= 0 ? game_rgb(&lib.games[g]) : 0xE6E8EC;
+		if (c != glow_to) {
+			float t = clamp01((now_ms - glow_t0) / 240.0f);
+			glow_from = mix_rgb(glow_from, glow_to, t);
+			glow_to = c;
+			glow_t0 = now_ms;
+		}
+	}
+}
+
+/* rebuilds view keeping game index keep (-1: first) selected */
+static void rebuild_view(int keep) {
+	nview = library_view(&lib, st.filter, st.sort, view);
+	int s = 0;
+	for (int i = 0; i < nview; i++)
+		if (view[i] == keep) { s = i; break; }
+	sel = s;
+	pos = pos_from = (float)s;
+	set_selection(s, 0);
+}
+
+static void load_library(void) {
+	library_free(&lib);
+	free(view);
+	free(old_view);
+	snprintf(lib_dir, sizeof lib_dir, "%s/library", own_dir);
+	char path[340];
+	snprintf(path, sizeof path, "%s/index.json", lib_dir);
+	lib_status = library_load(&lib, path);
+	view = malloc(sizeof(int) * (lib.count + 1));
+	old_view = malloc(sizeof(int) * (lib.count + 1));
+	nview = 0;
+	if (lib_status != LIB_OK) { lib.count = 0; return; }
+	int f = st.filter;
+	state_load(&st, &lib, state_path);
+	if (st.filter >= 0 && !filter_count(st.filter)) st.filter = -1;
+	(void)f;
+	int keep = -1;
+	for (int i = 0; i < lib.count; i++)
+		if (!strcmp(lib.games[i].id, st.last)) keep = i;
+	rebuild_view(keep);
+	/* boot lands on the last game */
+	text_prev = -1;
+	glow_from = glow_to;
+}
+
+static void change_filter(int dir) {
+	int idx = 0;
+	for (int i = 0; i < NFILTERS; i++)
+		if (FILTERS[i] == st.filter) idx = i;
+	for (int k = 1; k <= NFILTERS; k++) {
+		int f = FILTERS[((idx + dir * k) % NFILTERS + NFILTERS) % NFILTERS];
+		if (f >= 0 && !filter_count(f)) continue;
+		if (f == st.filter) return;
+		memcpy(old_view, view, sizeof(int) * nview);
+		old_nview = nview;
+		old_pos = pos;
+		old_filter = st.filter;
+		filt_dir = dir;
+		filt_t0 = now_ms;
+		filt_anim = 1;
+		int keep = nview ? view[sel] : -1;
+		st.filter = f;
+		nview = library_view(&lib, st.filter, st.sort, view);
+		int s = 0;
+		for (int i = 0; i < nview; i++)
+			if (view[i] == keep) s = i;
+		sel = s;
+		pos = pos_from = (float)s;
+		set_selection(s, 0);
+		return;
+	}
+}
+
+/* ---------------------------------------------------------------- helpers */
+static float baseline_top(int face, float top) { return top + font_faces[face].ascent; }
+static float baseline_mid(int face, float mid) {
+	return mid + (font_faces[face].ascent - font_faces[face].descent) / 2.0f;
+}
+
+static void draw_icon(int icon, float x, float y, uint32_t c);
+
+static int saves_present(const char *p) {
+	if (!p || !*p) return 0;
+	SceIoStat s;
+	memset(&s, 0, sizeof s);
+	DIR *d = opendir(p);
+	if (d) {
+		struct dirent *e;
+		int n = 0;
+		while ((e = readdir(d))) {
+			if (e->d_name[0] == '.') continue;
+			n++;
+			break;
+		}
+		closedir(d);
+		return n > 0;
+	}
+	return path_exists(p);
+}
+
+static void when_text(unsigned t, char *out, int len, const char *prefix) {
+	static const char *MON[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+	time_t nowt = time(NULL);
+	long days = ((long)nowt / 86400) - ((long)t / 86400);
+	if (days <= 0) snprintf(out, len, "%s today", prefix);
+	else if (days == 1) snprintf(out, len, "%s yesterday", prefix);
+	else if (days < 7) snprintf(out, len, "%s %ld days ago", prefix, days);
+	else if (days < 14) snprintf(out, len, "%s last week", prefix);
+	else {
+		time_t tt = t;
+		struct tm *tm = gmtime(&tt);
+		struct tm now_tm = *gmtime(&nowt);
+		if (tm->tm_year == now_tm.tm_year) snprintf(out, len, "%s %d %s", prefix, tm->tm_mday, MON[tm->tm_mon]);
+		else snprintf(out, len, "%s %d %s %d", prefix, tm->tm_mday, MON[tm->tm_mon], tm->tm_year + 1900);
+	}
+}
+
+static void date_text(unsigned t, char *out, int len) {
+	static const char *MON[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+	time_t tt = t;
+	struct tm *tm = gmtime(&tt);
+	snprintf(out, len, "Added %d %s %d", tm->tm_mday, MON[tm->tm_mon], tm->tm_year + 1900);
+}
+
+/* ---------------------------------------------------------------- drawing */
+static void draw_background(void) {
+	gfx_vgrad(0, 0, SCR_W, SCR_H, HEX(BG_TOP, 255), HEX(BG_BOTTOM, 255));
+}
+
+static void draw_wordmark(float alpha) {
+	const char *w = "TUPRP";
+	float x = 16, y = baseline_mid(FACE_L, 24);
+	char ch[2] = {0, 0};
+	for (const char *p = w; *p; p++) {
+		ch[0] = *p;
+		x += gfx_text(FACE_L, x, y, ch, col_alpha(C_TEXT, alpha), ALIGN_LEFT) + 4;
+	}
+}
+
+static void draw_icon(int icon, float x, float y, uint32_t c) {
+	const FontIcon *ic = &font_icons[icon];
+	/* reuse the font atlas binding through a 1-glyph text sprite */
+	extern void gfx_atlas(int u, int v, int w, int h, float x, float y, uint32_t c);
+	gfx_atlas(ic->x, ic->y, ic->w, ic->h, x, y, c);
+}
+
+static void draw_pill(float cx, float cy, const char *text, unsigned rgb, float alpha, float xoff) {
+	float tw = text_width(FACE_S, text);
+	float w = tw + 32, h = 24;
+	gfx_rrect(cx - w / 2, cy - h / 2, w, h, 12, HEX(0xFFFFFF, (int)(28 * alpha)));
+	gfx_text(FACE_S, cx + xoff, baseline_mid(FACE_S, cy), text, with_alpha(rgb, alpha), ALIGN_CENTER);
+	gfx_text(FACE_S, cx - w / 2 - 12, baseline_mid(FACE_S, cy), "L", col_alpha(C_MUTED, 1), ALIGN_RIGHT);
+	gfx_text(FACE_S, cx + w / 2 + 12, baseline_mid(FACE_S, cy), "R", col_alpha(C_MUTED, 1), ALIGN_LEFT);
+}
+
+/* placeholder card: system tint + title (2 lines max) + short system name */
+static void draw_placeholder(const Game *g, float x, float y, float w, float h, float bright, float alpha) {
+	unsigned rgb = game_rgb(g);
+	unsigned fill = mix_rgb(0x1C2028, rgb, 0.35f);
+	unsigned fb = mix_rgb(0, fill, bright);
+	gfx_rect(x, y, w, h, with_alpha(fb, alpha));
+	uint32_t fr = with_alpha(mix_rgb(0, rgb, bright), 0.6f * alpha);
+	gfx_rect(x, y, w, 2, fr);
+	gfx_rect(x, y + h - 2, w, 2, fr);
+	gfx_rect(x, y + 2, 2, h - 4, fr);
+	gfx_rect(x + w - 2, y + 2, 2, h - 4, fr);
+	/* word wrap the title into 124 px, 2 lines */
+	char line[2][96];
+	int nl = 0;
+	const char *s = g->title;
+	while (*s && nl < 2) {
+		int best = 0, i = 0;
+		char buf[96];
+		while (s[i] && i < 94) {
+			buf[i] = s[i];
+			buf[i + 1] = 0;
+			if (s[i + 1] == ' ' || !s[i + 1]) {
+				if (text_width(FACE_S, buf) <= 124) best = i + 1;
+				else break;
+			}
+			i++;
+		}
+		if (!best) { /* one long word: cut */
+			best = i > 0 ? i : 1;
+		}
+		if (nl == 1 && s[best]) { /* last line: ellipsize the rest */
+			char tmp[96];
+			snprintf(buf, sizeof buf, "%.*s", 90, s);
+			snprintf(line[nl++], 96, "%s", text_fit(FACE_S, buf, 124, tmp, sizeof tmp));
+			break;
+		}
+		snprintf(line[nl++], 96, "%.*s", best, s);
+		s += best;
+		while (*s == ' ') s++;
+	}
+	uint32_t tc = with_alpha(mix_rgb(0, 0xFFFFFF, bright), alpha);
+	for (int i = 0; i < nl; i++) gfx_text(FACE_S, x + 10, baseline_top(FACE_S, y + 8 + 19 * i) - 3, line[i], tc, ALIGN_LEFT);
+	gfx_text(FACE_S, x + 10, baseline_mid(FACE_S, y + h - 16), game_short(g), with_alpha(mix_rgb(0, rgb, bright), alpha), ALIGN_LEFT);
+}
+
+static void draw_cover(int gi, float cx, float cy, float scale, float bright, float alpha, int selected) {
+	const Game *g = &lib.games[gi];
+	float w = 144 * scale, h = 80 * scale;
+	float x = cx - w / 2, y = cy - h / 2;
+	float wsel = (scale - 1) / 0.10f;
+	if (wsel > 1) wsel = 1;
+	if (wsel > 0.01f) { /* shadow: 3 outset steps + core */
+		float sa = 0.5f * wsel * alpha;
+		gfx_rect(x - 4, y, w + 8, h + 8, HEX(0, (int)(sa * 0.25f * 255)));
+		gfx_rect(x - 2, y + 2, w + 4, h + 4, HEX(0, (int)(sa * 0.35f * 255)));
+		gfx_rect(x, y + 4, w, h, HEX(0, (int)(sa * 0.8f * 255)));
+	}
+	int cst;
+	unsigned age = 0;
+	const Texture *t = cover_get(gi, &cst, &age);
+	float fade = t ? clamp01(age / 160.0f) : 0;
+	if (fade < 1) draw_placeholder(g, x, y, w, h, bright, alpha);
+	if (t) {
+		int b = (int)(bright * 255);
+		gfx_tex(t, x, y, w, h, RGBA(b, b, b, (int)(fade * alpha * 255)), scale != 1.0f);
+	}
+	if (wsel > 0.01f) {
+		uint32_t fc = HEX(0xFFFFFF, (int)(230 * wsel * alpha));
+		gfx_rect(x - 2, y - 2, w + 4, 2, fc);
+		gfx_rect(x - 2, y + h, w + 4, 2, fc);
+		gfx_rect(x - 2, y, 2, h, fc);
+		gfx_rect(x + w, y, 2, h, fc);
+	}
+	if (st.badges && !selected && wsel < 0.5f) {
+		const char *lab = game_short(g);
+		float bw = text_width(FACE_S, lab) + 14;
+		gfx_rrect(x + 6, y + 56, bw, 18, 9, with_alpha(game_rgb(g), alpha * (1 - wsel * 2)));
+		gfx_text(FACE_S, x + 6 + bw / 2, baseline_mid(FACE_S, y + 65), lab, HEX(0x0B0D11, (int)(255 * alpha * (1 - wsel * 2))), ALIGN_CENTER);
+	}
+}
+
+static void draw_row(const int *v, int n, float p, int selidx, float xoff, float alpha, float start_scale, float others_dim) {
+	if (!n) return;
+	/* farthest first, selected last */
+	int lo = (int)floorf(p - 2.2f), hi = (int)ceilf(p + 2.2f);
+	if (lo < 0) lo = 0;
+	if (hi > n - 1) hi = n - 1;
+	int order[8], k = 0;
+	for (int d = 3; d >= 0; d--) {
+		for (int i = lo; i <= hi && k < 8; i++) {
+			float dd = fabsf(i - p);
+			if (dd >= 2.2f) continue;
+			if ((int)dd == d || (d == 0 && dd < 1)) {
+				if (d == 0 && dd >= 1) continue;
+				int dup = 0;
+				for (int j = 0; j < k; j++) dup |= order[j] == i;
+				if (!dup) order[k++] = i;
+			}
+		}
+	}
+	/* ensure the nearest (selected) is last */
+	for (int a = 0; a < k; a++)
+		for (int b = a + 1; b < k; b++)
+			if (fabsf(order[a] - p) < fabsf(order[b] - p)) { int t = order[a]; order[a] = order[b]; order[b] = t; }
+	for (int j = 0; j < k; j++) {
+		int i = order[j];
+		float w = 1 - fabsf(i - p);
+		if (w < 0) w = 0;
+		float scale = 1 + 0.10f * w;
+		float bright = 0.70f + 0.30f * w;
+		if (i == selidx && start_scale > 0) scale = start_scale;
+		else if (others_dim < 1) bright *= others_dim;
+		float cx = 240 + (i - p) * 156 + xoff;
+		draw_cover(v[i], cx, 112, scale, bright, alpha, i == selidx);
+	}
+}
+
+static void info_line(const Game *g, char *rest, int len, int with_save) {
+	char item[96] = "";
+	if (g->played) when_text(g->played, item, sizeof item, "Played");
+	else if (g->info[0]) snprintf(item, sizeof item, "%s", g->info);
+	rest[0] = 0;
+	if (item[0]) snprintf(rest, len, "  \xC2\xB7  %s", item);
+	if (with_save && g->save_state == 1) {
+		char tmp[200];
+		snprintf(tmp, sizeof tmp, "%s  \xC2\xB7  Saved game", rest);
+		if (text_width(FACE_M, game_long(g)) + text_width(FACE_M, tmp) <= 448) snprintf(rest, len, "%s", tmp);
+	}
+}
+
+static void draw_title_info(int gi, float alpha, float xoff) {
+	if (gi < 0 || alpha <= 0) return;
+	const Game *g = &lib.games[gi];
+	char buf[200], rest[200];
+	gfx_text(FACE_L, 240 + xoff, baseline_top(FACE_L, 170), text_fit(FACE_L, g->title, 448, buf, sizeof buf), col_alpha(C_TEXT, alpha), ALIGN_CENTER);
+	info_line(g, rest, sizeof rest, 1);
+	const char *sysn = game_long(g);
+	float w1 = text_width(FACE_M, sysn);
+	char fit[200];
+	const char *r = text_fit(FACE_M, rest, 448 - w1, fit, sizeof fit);
+	float total = w1 + text_width(FACE_M, r);
+	float x = 240 - total / 2 + xoff, y = baseline_top(FACE_M, 202);
+	gfx_text(FACE_M, x, y, sysn, with_alpha(game_rgb(g), alpha), ALIGN_LEFT);
+	gfx_text(FACE_M, x + w1, y, r, col_alpha(C_TEXT2, alpha), ALIGN_LEFT);
+}
+
+static void draw_footer(float alpha) {
+	float x = 16, y = baseline_mid(FACE_S, 252);
+	uint32_t c = col_alpha(C_MUTED, alpha);
+	draw_icon(ICON_CROSS, x, 244, c);
+	x += 22;
+	x += gfx_text(FACE_S, x, y, "Start", c, ALIGN_LEFT) + 26;
+	draw_icon(ICON_TRIANGLE, x, 244, c);
+	x += 22;
+	x += gfx_text(FACE_S, x, y, "Details \xC2\xB7 Sort", c, ALIGN_LEFT) + 26;
+	draw_icon(ICON_START, x, 246, c);
+	x += 44;
+	gfx_text(FACE_S, x, y, "Settings", c, ALIGN_LEFT);
+}
+
+static void draw_home(void) {
+	draw_background();
+	draw_wordmark(1);
+	/* glow band */
+	float gt = clamp01((now_ms - glow_t0) / 240.0f);
+	unsigned gc = mix_rgb(glow_from, glow_to, gt);
+	gfx_hgrad(0, 56, 240, 112, HEX(gc, 0), HEX(gc, 41));
+	gfx_hgrad(240, 56, 240, 112, HEX(gc, 41), HEX(gc, 0));
+
+	/* filter pill + counter */
+	float fo = 1, fx = 0;
+	if (filt_anim) {
+		unsigned t = now_ms - filt_t0;
+		if (t < 100) {
+			float p = t / 100.0f;
+			draw_pill(240, 24, filter_label(old_filter), filter_rgb(old_filter), 1 - p, filt_dir * 12 * p);
+			fo = -1;
+		} else if (t < 240) {
+			float p = ease_out((t - 100) / 140.0f);
+			fo = p;
+			fx = -filt_dir * 12 * (1 - p);
+		} else filt_anim = 0;
+	}
+	if (fo >= 0) draw_pill(240, 24, filter_label(st.filter), filter_rgb(st.filter), fo, fx);
+	char cnt[32];
+	snprintf(cnt, sizeof cnt, "%d / %d", nview ? sel + 1 : 0, nview);
+	gfx_text(FACE_S, 464, baseline_mid(FACE_S, 24), cnt, C_TEXT2, ALIGN_RIGHT);
+
+	/* selection animation */
+	float pt = pos_dur ? clamp01((now_ms - pos_t0) / (float)pos_dur) : 1;
+	pos = pos_from + (sel - pos_from) * ease_out(pt);
+
+	float sscale = 0, dim = 1;
+	if (starting) {
+		float p = ease_out((now_ms - start_t0) / 200.0f);
+		sscale = 1.10f + 0.08f * p;
+		dim = 1 - 0.6f * p;
+	}
+	if (filt_anim) {
+		unsigned t = now_ms - filt_t0;
+		if (t < 100) {
+			float p = t / 100.0f;
+			draw_row(old_view, old_nview, old_pos, -1, filt_dir * -24 * p, 1 - p, 0, 1);
+			int og = -1;
+			for (int i = 0; i < old_nview; i++) if (i == (int)(old_pos + 0.5f)) og = old_view[i];
+			draw_title_info(og, 1 - p, filt_dir * -24 * p);
+		} else {
+			float p = ease_out((t - 100) / 140.0f);
+			draw_row(view, nview, pos, sel, filt_dir * 24 * (1 - p), p, 0, 1);
+			draw_title_info(text_game, p, filt_dir * 24 * (1 - p));
+		}
+	} else {
+		draw_row(view, nview, pos, sel, 0, 1, sscale, dim);
+		if (starting) {
+			const Game *g = cur_game();
+			float p = ease_out((now_ms - start_t0) / 200.0f);
+			/* everything else fades to 40 % */
+			float hw = 144 * sscale / 2 + 3, hh = 80 * sscale / 2 + 3;
+			uint32_t sc = HEX(BG_BOTTOM, (int)(150 * p));
+			gfx_rect(0, 0, SCR_W, 112 - hh, sc);
+			gfx_rect(0, 112 + hh, SCR_W, SCR_H - 112 - hh, sc);
+			gfx_rect(0, 112 - hh, 240 - hw, 2 * hh, sc);
+			gfx_rect(240 + hw, 112 - hh, SCR_W - 240 - hw, 2 * hh, sc);
+			char buf[200], fit[200];
+			snprintf(buf, sizeof buf, "Starting %s\xE2\x80\xA6", g->title);
+			gfx_text(FACE_L, 240, baseline_top(FACE_L, 174), text_fit(FACE_L, buf, 448, fit, sizeof fit), C_TEXT, ALIGN_CENTER);
+			gfx_text(FACE_M, 240, baseline_top(FACE_M, 204), game_long(g), HEX(game_rgb(g), 255), ALIGN_CENTER);
+			return;
+		}
+		/* title/info crossfade: old out 80 ms, new in 100 ms */
+		unsigned t = now_ms - text_t0;
+		if (text_prev >= 0 && t < 80) draw_title_info(text_prev, 1 - t / 80.0f, 0);
+		else draw_title_info(text_game, text_prev >= 0 ? clamp01((t - 80) / 100.0f) : 1, 0);
+	}
+	draw_footer(1);
+}
+
+static void draw_message(const char *big, const char *small) {
+	draw_background();
+	draw_wordmark(1);
+	gfx_text(FACE_L, 240, baseline_top(FACE_L, 108), big, C_TEXT, ALIGN_CENTER);
+	gfx_text(FACE_M, 240, baseline_top(FACE_M, 140), small, C_TEXT2, ALIGN_CENTER);
+}
+
+static void card(float x0, float y0, float x1, float y1, unsigned accent, float a, float rise) {
+	float w = x1 - x0 + 1, h = y1 - y0 + 1;
+	y0 += rise;
+	gfx_rect(x0 - 4, y0 + 2, w + 8, h + 8, HEX(0, (int)(40 * a)));
+	gfx_rect(x0 - 2, y0 + 4, w + 4, h + 4, HEX(0, (int)(60 * a)));
+	gfx_rect(x0, y0, w, h, col_alpha(C_PANEL, a));
+	gfx_rect(x0, y0, w, 2, with_alpha(accent, a));
+}
+
+static void hint(int icon, float x, float y, const char *label, float a) {
+	draw_icon(icon, x, y - 8, col_alpha(C_MUTED, a));
+	gfx_text(FACE_S, x + 22, baseline_mid(FACE_S, y), label, col_alpha(C_MUTED, a), ALIGN_LEFT);
+}
+
+static float panel_alpha(void) {
+	unsigned t = now_ms - panel_t0;
+	if (panel_closing) return 1 - ease_out(t / 120.0f);
+	return ease_out(t / 160.0f);
+}
+
+static void draw_panel(void) {
+	float a = panel_alpha();
+	float rise = 12 * (1 - a);
+	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(140 * a)));
+	const Game *g = cur_game();
+	unsigned acc = g ? game_rgb(g) : 0xE6E8EC;
+	char buf[200], fit[200];
+	if (panel == P_DETAILS) {
+		card(40, 32, 439, 247, acc, a, rise);
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 50 + rise), "SORT BY", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 232, baseline_mid(FACE_S, 50 + rise), "DETAILS", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		static const char *S4[] = {"Recently played", "Title", "Recently added", "System"};
+		for (int i = 0; i < SORT_COUNT; i++) {
+			float y = 68 + i * 28 + rise;
+			if (i == panel_row) {
+				gfx_rect(52, y, 160, 26, HEX(0xFFFFFF, (int)(31 * a)));
+				gfx_rect(52, y + 4, 4, 18, with_alpha(acc, a));
+			}
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 13), S4[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+		}
+		if (g) {
+			gfx_text(FACE_L, 232, baseline_top(FACE_L, 68 + rise), text_fit(FACE_L, g->title, 196, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+			const char *lines[5];
+			char l3[64], l4[64];
+			lines[0] = game_long(g);
+			lines[1] = g->info;
+			if (g->added) date_text(g->added, l3, sizeof l3); else l3[0] = 0;
+			lines[2] = l3;
+			if (g->played) when_text(g->played, l4, sizeof l4, "Played"); else snprintf(l4, sizeof l4, "Never played");
+			lines[3] = l4;
+			lines[4] = g->save_state == 1 ? "Saved game" : g->save_state == 0 ? "No saved game" : "";
+			int k = 0;
+			for (int i = 0; i < 5; i++) {
+				if (!lines[i][0]) continue;
+				uint32_t c = i == 0 ? with_alpha(acc, a) : col_alpha(C_TEXT2, a);
+				gfx_text(FACE_M, 232, baseline_top(FACE_M, 102 + 22 * k + rise), text_fit(FACE_M, lines[i], 196, fit, sizeof fit), c, ALIGN_LEFT);
+				k++;
+			}
+		}
+		hint(ICON_CROSS, 232, 230 + rise, "Apply", a);
+		hint(ICON_CIRCLE, 316, 230 + rise, "Close", a);
+	} else if (panel == P_SETTINGS) {
+		card(40, 32, 439, 247, acc, a, rise);
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 50 + rise), "SETTINGS", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		for (int i = 0; i < 2; i++) {
+			float y = 64 + i * 28 + rise;
+			if (i == panel_row) {
+				gfx_rect(52, y, 376, 26, HEX(0xFFFFFF, (int)(31 * a)));
+				gfx_rect(52, y + 4, 4, 18, with_alpha(acc, a));
+			}
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 13), i == 0 ? "Show system badges" : "Reload library",
+			         col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			if (i == 0) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), st.badges ? "On" : "Off", col_alpha(C_MUTED, a), ALIGN_RIGHT);
+		}
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 134 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		int nsys = 0;
+		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
+		char l0[64], l3[64];
+		snprintf(l0, sizeof l0, "TUPRP Launcher %s", TUPRP_VERSION);
+		snprintf(l3, sizeof l3, "Library  \xC2\xB7  %d game%s, %d system%s", lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
+		const char *lines[4] = {l0, "The Ultimate PSP Revival Project", ms_free, l3};
+		for (int i = 0; i < 4; i++)
+			if (lines[i][0]) gfx_text(FACE_M, 56, baseline_top(FACE_M, 146 + 20 * i + rise), lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+		hint(ICON_CIRCLE, 360, 230 + rise, "Close", a);
+	} else if (panel == P_ERROR) {
+		card(40, 76, 439, 195, acc, a, rise);
+		gfx_text(FACE_L, 56, baseline_top(FACE_L, 88 + rise), text_fit(FACE_L, err_title, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+		gfx_text(FACE_M, 56, baseline_top(FACE_M, 120 + rise), err_what, col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		/* middle-ellipsize the path: keep the start and the last two parts */
+		const char *p = err_path;
+		if (text_width(FACE_S, p) > 368) {
+			const char *tail = p + strlen(p);
+			int slashes = 0;
+			while (tail > p && slashes < 2) { tail--; if (*tail == '/') slashes++; }
+			char head[64];
+			snprintf(head, sizeof head, "%.*s", (int)(strchr(p, '/') ? strchr(p, '/') - p + 5 : 10), p);
+			snprintf(buf, sizeof buf, "%s\xE2\x80\xA6%s", head, tail);
+			p = text_fit(FACE_S, buf, 368, fit, sizeof fit);
+		}
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 156 + rise), p, col_alpha(C_MUTED, a), ALIGN_LEFT);
+		hint(ICON_CIRCLE, 352, 178 + rise, "Back", a);
+	}
+}
+
+/* ---------------------------------------------------------------- memory stick space */
+static void read_ms_space(void) {
+	struct { unsigned max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } info;
+	void *p = &info;
+	memset(&info, 0, sizeof info);
+	ms_free[0] = 0;
+	if (sceIoDevctl("ms0:", 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
+	double cl = (double)info.sector_size * info.sectors_per_cluster;
+	double fr = info.free_clusters * cl / (1024.0 * 1024 * 1024), tot = info.max_clusters * cl / (1024.0 * 1024 * 1024);
+	snprintf(ms_free, sizeof ms_free, "Memory Stick  \xC2\xB7  %.1f GB free of %.1f GB", fr, tot);
+}
+
+/* ---------------------------------------------------------------- launching */
+static void open_panel(int p, int row) {
+	panel = p;
+	panel_closing = 0;
+	panel_row = row;
+	panel_t0 = now_ms;
+}
+static void close_panel(void) {
+	if (!panel || panel_closing) return;
+	panel_closing = 1;
+	panel_t0 = now_ms;
+}
+
+static void show_error(const Game *g, const char *what, const char *path) {
+	snprintf(err_title, sizeof err_title, "Can't start %s", g->title);
+	snprintf(err_what, sizeof err_what, "%s", what);
+	snprintf(err_path, sizeof err_path, "%s", path ? path : "");
+	open_panel(P_ERROR, 0);
+}
+
+static void try_start(void) {
+	Game *g = cur_game();
+	if (!g) return;
+	if (!g->eboot[0] || !path_exists(g->eboot)) { show_error(g, "Player missing", g->eboot); return; }
+	if (g->nargs && strchr(g->args[0], ':') && !path_exists(g->args[0])) {
+		/* folders: stat of "dir/" fails on some firmwares; try without the slash */
+		char p[300];
+		snprintf(p, sizeof p, "%s", g->args[0]);
+		size_t l = strlen(p);
+		while (l > 1 && p[l - 1] == '/') p[--l] = 0;
+		if (!path_exists(p)) { show_error(g, "File missing", g->args[0]); return; }
+	}
+	starting = 1;
+	start_t0 = now_ms;
+}
+
+static void do_launch(void) {
+	Game *g = cur_game();
+	g->played = (unsigned)time(NULL);
+	snprintf(st.last, sizeof st.last, "%s", g->id);
+	state_save(&st, &lib, state_path);
+	/* the display freezes during LoadExec: both buffers hold the final frame */
+	for (int i = 0; i < 2; i++) { gfx_begin(0xFF000000); draw_home(); gfx_end(); }
+	covers_shutdown();
+	const char *argv[MAX_ARGS + 2];
+	int argc = 0;
+	argv[argc++] = g->argv0;
+	for (int i = 0; i < g->nargs; i++) argv[argc++] = g->args[i];
+	argv[argc++] = own_eboot;
+	char err[300];
+	launch_eboot(own_dir, g->eboot, argv, argc, err, sizeof err);
+	/* only here on failure */
+	starting = 0;
+	covers_init(&lib, lib_dir);
+	show_error(g, "The player did not start", err);
+}
+
+/* ---------------------------------------------------------------- input */
+typedef struct { unsigned held, pressed; int rep_lr, rep_ud; } Input;
+static unsigned lr_t0, lr_next, ud_next;
+
+static void read_input(Input *in) {
+	static unsigned prev;
+	SceCtrlData pad;
+	sceCtrlPeekBufferPositive(&pad, 1);
+	unsigned b = pad.Buttons;
+	int dx = (int)pad.Lx - 128, dy = (int)pad.Ly - 128;
+	if (abs(dx) > 51 || abs(dy) > 51) {
+		if (abs(dx) > abs(dy)) b |= dx < 0 ? PSP_CTRL_LEFT : PSP_CTRL_RIGHT;
+		else b |= dy < 0 ? PSP_CTRL_UP : PSP_CTRL_DOWN;
+	}
+	in->held = b;
+	in->pressed = b & ~prev;
+	prev = b;
+	/* left/right: first repeat 320 ms, then 90 ms, after 1.2 s 45 ms */
+	in->rep_lr = 0;
+	if (in->pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
+		in->rep_lr = in->pressed & PSP_CTRL_LEFT ? -1 : 1;
+		lr_t0 = now_ms;
+		lr_next = now_ms + 320;
+	} else if (b & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) {
+		if ((int)(now_ms - lr_next) >= 0) {
+			in->rep_lr = b & PSP_CTRL_LEFT ? -1 : 1;
+			lr_next = now_ms + (now_ms - lr_t0 > 1200 ? 45 : 90);
+		}
+	}
+	in->rep_ud = 0;
+	if (in->pressed & (PSP_CTRL_UP | PSP_CTRL_DOWN)) {
+		in->rep_ud = in->pressed & PSP_CTRL_UP ? -1 : 1;
+		ud_next = now_ms + 320;
+	} else if (b & (PSP_CTRL_UP | PSP_CTRL_DOWN)) {
+		if ((int)(now_ms - ud_next) >= 0) {
+			in->rep_ud = b & PSP_CTRL_UP ? -1 : 1;
+			ud_next = now_ms + 160;
+		}
+	}
+}
+
+static void handle_input(const Input *in) {
+	if (starting) return;
+	if (panel && !panel_closing) {
+		if (panel == P_ERROR) {
+			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) close_panel();
+			return;
+		}
+		int rows = panel == P_DETAILS ? SORT_COUNT : 2;
+		if (in->rep_ud) panel_row = (panel_row + in->rep_ud + rows) % rows;
+		if (in->pressed & PSP_CTRL_CIRCLE) close_panel();
+		if (panel == P_DETAILS) {
+			if (in->pressed & PSP_CTRL_TRIANGLE) close_panel();
+			if (in->pressed & PSP_CTRL_CROSS) {
+				if (panel_row != st.sort) {
+					int keep = nview ? view[sel] : -1;
+					st.sort = panel_row;
+					rebuild_view(keep);
+					state_save(&st, &lib, state_path);
+				}
+				close_panel();
+			}
+		} else {
+			if (in->pressed & PSP_CTRL_START) close_panel();
+			if (panel_row == 0 && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				st.badges = !st.badges;
+				state_save(&st, &lib, state_path);
+			}
+			if (panel_row == 1 && (in->pressed & PSP_CTRL_CROSS)) {
+				covers_shutdown();
+				load_library();
+				covers_init(&lib, lib_dir);
+				close_panel();
+			}
+		}
+		return;
+	}
+	if (panel) return; /* closing */
+	if (in->pressed & PSP_CTRL_START) { read_ms_space(); open_panel(P_SETTINGS, 0); return; }
+	if (lib_status != LIB_OK || !nview) return;
+	if (in->pressed & PSP_CTRL_TRIANGLE) { open_panel(P_DETAILS, st.sort); return; }
+	if (in->pressed & PSP_CTRL_LTRIGGER) { change_filter(-1); return; }
+	if (in->pressed & PSP_CTRL_RTRIGGER) { change_filter(1); return; }
+	if (in->pressed & PSP_CTRL_CROSS) { try_start(); return; }
+	unsigned rep = now_ms - lr_t0 > 1200 ? 45 : 90;
+	if (in->rep_lr) {
+		int s = sel + in->rep_lr;
+		if (s >= 0 && s < nview) set_selection(s, (in->pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) ? 180 : rep);
+	}
+	if (in->rep_ud) {
+		int s = sel + 10 * in->rep_ud;
+		if (s < 0) s = 0;
+		if (s >= nview) s = nview - 1;
+		if (s != sel) set_selection(s, 180);
+	}
+}
+
+/* ---------------------------------------------------------------- main */
+int main(int argc, char *argv[]) {
+	scePowerSetClockFrequency(333, 333, 166);
+	pspSdkDisableFPUExceptions();
+	SceUID th = sceKernelCreateThread("tuprp callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
+	if (th >= 0) sceKernelStartThread(th, 0, NULL);
+
+	snprintf(own_eboot, sizeof own_eboot, "%s", argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/TUPRP/EBOOT.PBP");
+	snprintf(own_dir, sizeof own_dir, "%s", own_eboot);
+	char *s = strrchr(own_dir, '/');
+	if (s) *s = 0;
+	snprintf(state_path, sizeof state_path, "%s/state.txt", own_dir);
+
+	state_defaults(&st);
+	state_load(&st, NULL, state_path);
+	now_ms = ms_now();
+	load_library();
+	covers_init(&lib, lib_dir);
+
+	sceCtrlSetSamplingCycle(0);
+	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+	gfx_init();
+	boot_t0 = ms_now();
+
+	while (!exit_requested) {
+		now_ms = ms_now();
+		covers_frame();
+		Input in;
+		read_input(&in);
+		handle_input(&in);
+		if (panel && panel_closing && now_ms - panel_t0 >= 120) panel = panel_closing = 0;
+
+		/* covers: selected first, then outwards to +-3 */
+		if (nview) {
+			int c = (int)(pos + 0.5f);
+			for (int d = 0; d <= 3; d++) {
+				if (c + d < nview && cover_request(view[c + d])) break;
+				if (d && c - d >= 0 && cover_request(view[c - d])) break;
+			}
+		}
+		/* saves_hint: once per selection, after the row has settled for 250 ms */
+		Game *g = cur_game();
+		if (g && save_checked_for != view[sel] && now_ms - settle_t0 > 250 && !starting) {
+			g->save_state = saves_present(g->saves_hint);
+			save_checked_for = view[sel];
+		}
+
+		gfx_begin(HEX(BG_BOTTOM, 255));
+		if (lib_status == LIB_MISSING || lib_status == LIB_BAD || lib_status == LIB_NOMEM)
+			draw_message("Library not found", "Sync this Memory Stick with TUPRP on your computer");
+		else if (!lib.count)
+			draw_message("No games yet", "Add games with TUPRP on your computer");
+		else
+			draw_home();
+		if (panel) draw_panel();
+		unsigned bt = now_ms - boot_t0;
+		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
+		gfx_end();
+
+		if (starting && now_ms - start_t0 >= 260) do_launch();
+	}
+	if (lib.count) state_save(&st, &lib, state_path);
+	covers_shutdown();
+	gfx_term();
+	sceKernelExitGame();
+	return 0;
+}

@@ -1,0 +1,34 @@
+# TUPRP launcher (pspdev: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
+TARGET = tuprp
+OBJS = src/main.o src/gfx.o src/library.o src/json.o src/covers.o src/launch.o \
+       third_party/lodepng/lodepng.o
+
+INCDIR = third_party/lodepng
+OPT ?= -O2 -g
+CFLAGS = $(OPT) -G0 -Wall -Wno-unused -std=gnu99 -MMD -MP \
+         -DLODEPNG_NO_COMPILE_ENCODER -DLODEPNG_NO_COMPILE_DISK -DLODEPNG_NO_COMPILE_ANCILLARY_CHUNKS \
+         -DLODEPNG_NO_COMPILE_CPP $(EXTRA_CFLAGS)
+ASFLAGS = $(CFLAGS)
+
+# Import-table fix (same as our EasyRPG / FAKE-08 / Bitsy ports): pull these ThreadMan/Utils stubs
+# in the FIRST link pass so each library's stubs stay contiguous for psp-fixup-imports.
+# tools/check-imports.py verifies the result after every build.
+LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLockLwMutex,-u,sceKernelUnlockLwMutex \
+          -Wl,-u,sceKernelTryLockLwMutex,-u,sceKernelReferLwMutexStatusByID \
+          -Wl,-u,sceKernelReferSemaStatus,-u,sceKernelReferThreadStatus,-u,sceKernelDeleteThread,-u,sceKernelExitThread \
+          -Wl,-u,sceKernelDeleteMsgPipe,-u,sceKernelSendMsgPipe,-u,sceKernelTrySendMsgPipe \
+          -Wl,-u,sceKernelReceiveMsgPipe,-u,sceKernelTryReceiveMsgPipe,-u,sceKernelReferMsgPipeStatus \
+          -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday,-u,sceKernelLibcTime
+LIBS = -lpspgu -lpspctrl -lpsppower -lpsprtc -lm
+
+EXTRA_TARGETS = EBOOT.PBP
+PSP_EBOOT_TITLE = TUPRP
+PSP_EBOOT_ICON = assets/ICON0.PNG
+PSP_EBOOT_PIC1 = assets/PIC1.PNG
+PSP_FW_VERSION = 500
+BUILD_PRX = 0
+
+PSPSDK = $(shell psp-config --pspsdk-path)
+include $(PSPSDK)/lib/build.mak
+
+-include $(OBJS:.o=.d)

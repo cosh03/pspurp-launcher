@@ -1,0 +1,57 @@
+/* The game library (library/index.json) and the launcher state (state.txt). Platform-neutral C. MIT. */
+#ifndef TUPRP_LIBRARY_H
+#define TUPRP_LIBRARY_H
+
+#define MAX_ARGS 6
+
+enum { SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_BITSY, SYS_LOVE, SYS_OTHER, SYS_COUNT };
+
+typedef struct {
+	char id[40];
+	char system[16];   /* raw name from the file (gb and gbc both map to SYS_GBGBC) */
+	int sys;           /* SYS_* */
+	const char *title, *cover, *eboot, *argv0, *saves_hint, *info;
+	const char *args[MAX_ARGS];
+	int nargs;
+	unsigned added;    /* unix time */
+	unsigned played;   /* unix time from state.txt, 0 = never */
+	int save_state;    /* -1 unknown, 0 none, 1 present (checked lazily) */
+} Game;
+
+typedef struct {
+	Game *games;
+	int count;
+	char *arena;       /* all strings */
+} Library;
+
+enum { LIB_OK = 0, LIB_MISSING = -1, LIB_BAD = -2, LIB_NOMEM = -3 };
+
+/* Parses index.json text (len bytes). Returns LIB_*. */
+int library_parse(Library *lib, const char *text, int len);
+int library_load(Library *lib, const char *path);
+void library_free(Library *lib);
+int system_of(const char *name);
+const char *system_label(int sys);     /* "RPG Maker", "GBA", ... */
+
+/* Sorting / filtering into an index list. */
+enum { SORT_RECENT, SORT_TITLE, SORT_ADDED, SORT_SYSTEM, SORT_COUNT };
+const char *sort_label(int sort);
+/* Writes the indices of games matching filter (-1 = all) in sort order into out; returns count. */
+int library_view(const Library *lib, int filter, int sort, int *out);
+
+/* state.txt */
+typedef struct {
+	char last[40];
+	int filter;   /* -1 all, else SYS_* */
+	int sort;
+	int badges;   /* settings: show system badges on covers */
+} State;
+void state_defaults(State *st);
+/* Reads state and the per-game played times into lib (lib may be NULL). */
+int state_load(State *st, Library *lib, const char *path);
+int state_save(const State *st, const Library *lib, const char *path);
+
+/* Case-insensitive, article-aware title compare ("The Mountain" sorts under M). */
+int title_cmp(const char *a, const char *b);
+
+#endif

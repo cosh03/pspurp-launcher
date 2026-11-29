@@ -1,0 +1,220 @@
+# TUPRP launcher — design brief
+
+One XMB icon ("TUPRP") opens a native home screen with game covers. Every system's game starts
+from it, and quitting a game comes back to it on the same game.
+
+## 1. Card layout (written by the PC app)
+
+```
+PSP/GAME/TUPRP/EBOOT.PBP              the launcher (title "TUPRP", ICON0 144x80, PIC1 480x272)
+PSP/GAME/TUPRP/kernel_functions.prx   chain-load helper (copied from RetroArch 1.21.0, GPL)
+PSP/GAME/TUPRP/state.txt              launcher state (written by the launcher only)
+PSP/GAME/TUPRP/library/index.json     the library (written by the PC app only)
+PSP/GAME/TUPRP/library/covers/<id>.png
+PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP   + config.ini        RPG Maker 2000/2003 (EasyRPG)
+PSP/GAME/TUPRP/players/pico8/EBOOT.PBP     + cdata/ psp.ini    PICO-8 (FAKE-08)
+PSP/GAME/TUPRP/players/bitsy/EBOOT.PBP                         Bitsy
+PSP/GAME/TUPRP/players/love/EBOOT.PBP      + shared wrapper    LÖVE (LOVE-WrapLua native)
+PSP/GAME/TUPRP/games/<id>/…           one folder per game (the game's files, saves where the
+                                      player keeps them)
+PSP/GAME/RetroArch/                   RetroArch 1.21.0 + our patched cores (GBA/GB/GBC/NES);
+                                      stays there: RetroArch uses its own folder as cwd
+```
+
+The XMB only looks one level deep, so nothing under `TUPRP/` shows up as an extra icon.
+
+`<id>`: `[a-z0-9-]`, 1–32 characters, unique, stable across syncs (the PC app's library id).
+
+### index.json
+
+```json
+{
+  "version": 1,
+  "games": [
+    {
+      "id": "yume-nikki",
+      "title": "Yume Nikki",
+      "system": "rpgmaker",
+      "cover": "covers/yume-nikki.png",
+      "launch": {
+        "eboot": "ms0:/PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP",
+        "argv0": "ms0:/PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP",
+        "args": ["ms0:/PSP/GAME/TUPRP/games/yume-nikki"]
+      },
+      "saves_hint": "ms0:/PSP/GAME/TUPRP/games/yume-nikki/Save01.lsd",
+      "added": 1764400000,
+      "info": "RPG Maker 2003 · 58 MB"
+    }
+  ]
+}
+```
+
+- `system`: `rpgmaker | gba | gb | gbc | nes | pico8 | bitsy | love`. Unknown systems still list
+  (under "All") with the raw name.
+- `cover`: relative to `library/`. PNG, 8-bit RGB or RGBA, exactly **144x80** (the PSP ICON0
+  shape; the PC app scales and crops, preferring 16:9 cover art over a square icon). Missing or
+  broken cover → a generated placeholder card (system colour + title).
+- `launch.eboot`: the EBOOT that is executed. `launch.argv0` (optional, default = `eboot`): what
+  the target sees as argv[0]. `launch.args`: argv[1..]. The launcher always appends its own EBOOT
+  path as the **last** argument (the return path). Example RetroArch (GBA):
+  `eboot = ms0:/PSP/GAME/RetroArch/cores/gpsp_libretro.PBP`,
+  `argv0 = ms0:/PSP/GAME/RetroArch/EBOOT.PBP`, `args = ["ms0:/PSP/GAME/TUPRP/games/<id>/game.gba"]`
+  → the core gets argv[1] = ROM, argv[2] = return.
+- `saves_hint` (optional): a file, or a folder (counts when it holds at least one entry). Present
+  → "Saved game" in the info line. The launcher checks it lazily, only for the selected game.
+- `added`: Unix time (for "Recently added" sort). `info` (optional): one short line from the PC
+  app (engine/version/size).
+- Order in the file = the PC app's order; the launcher sorts itself.
+
+## 2. Launch protocol ("run this game, then return")
+
+Every player accepts:
+
+```
+argv[0] = its own EBOOT (or RetroArch's for cores)
+argv[1] = the game: a folder (RPG Maker, Bitsy, LÖVE) or a file (ROM, PICO-8 cart)
+argv[2] = the EBOOT to start when the game quits (the launcher); missing/"none" = XMB
+```
+
+Quitting (in-game quit, title "Exit", HOME → Yes, game end) chain-loads argv[2] instead of
+returning to the XMB. Without argv[1] each player keeps its old standalone behaviour.
+
+Chain-load = `kernel_functions.prx` (RetroArch's, loaded into the kernel partition) →
+`exitspawn_kernel(eboot, argsize, argp)` = `sceKernelLoadExecVSHMs2` with key "game"; argp is the
+NUL-separated argv. A player looks for the prx next to its own EBOOT, then in the folder of the
+return EBOOT (`PSP/GAME/TUPRP/`), then `ms0:/PSP/GAME/RetroArch/`. Fallback: user-mode
+`sceKernelLoadExec` (works on some CFWs).
+
+The launcher writes `state.txt` (last selected id, filter, sort, last-played times) **before**
+chain-loading, so coming back lands on the game that was started.
+
+## 3. Hardware rules (every binary)
+
+- `scePowerSetClockFrequency(333, 333, 166)` first thing in `main`; `pspSdkDisableFPUExceptions()`
+  in every thread that does float math.
+- Import table: link with the `-Wl,-u,…` first-pass list and pass `tools/check-imports.py`
+  ("each in exactly one library") after every build.
+- GE: display lists in uncached memory (or written back); textures written back from the data
+  cache (`sceKernelDcacheWritebackRange`) before the GE reads them; flip on vsync.
+- HOME → the exit callback sets a flag, the main loop exits cleanly (fallback: sceKernelExitGame
+  after 3 s).
+
+## 4. Home screen
+
+Mockups: `docs/mock-home.png` (+`@2x`), `mock-home-placeholder.png`, `mock-details.png`,
+`mock-settings.png`, `mock-starting.png`, `mock-error.png`, `mock-empty.png`, `mock-noindex.png`;
+all drawn by `docs/mock.py` with the exact coordinates below. One screen, one row of covers.
+
+### Typography (one family: Noto Sans, OFL)
+- `/usr/share/fonts/noto/NotoSans-Bold.ttf` → **L** = 22 px (cap ≈ 16): game title, wordmark, panel titles.
+- `/usr/share/fonts/noto/NotoSans-Medium.ttf` → **M** = 18 px (cap ≈ 13): info line, panel rows, messages.
+- `/usr/share/fonts/noto/NotoSans-Medium.ttf` → **S** = 16 px (cap ≈ 11.4): hints, counter, filter pill,
+  badges, placeholder titles, section labels (UPPERCASE), paths. Nothing smaller, ever.
+- Atlas: Latin-1 (U+0020–U+00FF) + `· — … ‘ ’ “ ”` (U+00B7 is in Latin-1; add U+2014 U+2026 U+2018
+  U+2019 U+201C U+201D). 8-bit alpha, white text tinted by vertex colour. Long text: cut and append "…".
+- Wordmark = the text `TUPRP` in L, colour `#F2F4F7`, tracking +4 px, at x=16, vertically centred on y=24.
+  No icon. (The ICON0/PIC1 use the same wordmark.)
+
+### Colours
+Background: vertical gradient `#171A21` (y=0) → `#0B0D11` (y=271). Text `#F2F4F7`, secondary `#AEB6C4`,
+muted `#8A93A3`. Panel `#1E222B` at 96 %; scrim `#000000` at 55 %. Selection frame `#FFFFFF` at 90 %.
+System colours (placeholders, badges, filter label, glow, panel accent):
+`all #E6E8EC · rpgmaker #4F8EF7 · gba #8E6CF7 · gb #6DBE45 · gbc #2BB3C0 · nes #E4473F · pico8 #FFA300 ·
+bitsy #F2C94C · love #E8558F · unknown #6B7280`. Long names for the info line: RPG Maker 2000/2003,
+Game Boy Advance, Game Boy, Game Boy Color, NES, PICO-8, Bitsy, LÖVE (unknown: the raw string).
+
+### Layout (480x272)
+- **Top bar** (y 0–48): wordmark left. Filter pill centred on x=240, y 12–36, height 24, width =
+  text + 32, fill white 11 %, rounded ends (one pre-baked 12x12 corner alpha texture, mirrored 4×; the
+  only rounded thing in the UI). Pill text S in the *filter's* system colour (All = `#E6E8EC`); the
+  letters `L` / `R` in S muted 12 px outside each end of the pill. Counter `12 / 140` S secondary,
+  right-aligned to x=464, centred on y=24 (index within the current filter, 1-based).
+- **Glow band** (y 56–168): two quads, system colour of the *selected game*, alpha 0 at x=0 → 16 % at
+  x=240 → 0 at x=480. It says "this system" and is the only large colour on screen.
+- **Cover row**: pitch 156 px, unselected covers 144x80 at y 72–152, x = 168 + (i − pos)·156. Unselected
+  covers are drawn with vertex colour `#B4B4B4` (70 %). The selected cover is scaled 1.10 about its centre
+  (240,112) → 158x88 at (161,68), full brightness, 2 px white frame outside it, and a shadow: a black
+  quad at 50 % offset (0,+4) with 6 px of 1-step-fading outset quads (or one 60 % quad at +4 if cheaper).
+  Draw order: farthest first, selected last. At most 5 covers are ever on screen (|i − pos| < 2.2).
+- **Title** L centred on x=240, top y=170. **Info line** M, top y=202: `<System long name>` in the system
+  colour, then `  ·  <item>` in secondary. item = "Played yesterday / 2 days ago / last week / 12 Nov" if
+  ever played, else `info` from index.json, else nothing. Append `  ·  Saved game` only if the whole line
+  stays ≤ 448 px; otherwise drop it, then ellipsize. Never two rows.
+- **Footer** (y 244–260): hints in S muted with 16x16 button glyphs (pre-baked 64x16 sheet: cross,
+  triangle, circle, square; START = a 38x12 rounded outline with 9 px text) at x=16: `✕ Start`,
+  `△ Details · Sort`, `START Settings`; gap 26 px between items. Right side empty on purpose.
+- **Badges** (setting, default Off): on every unselected cover a pill 18 px tall at (x+6, y+56), system
+  colour fill, S text in `#0B0D11`. The selected cover never gets one (the info line says it).
+- **Placeholder card** (no cover yet / missing / broken): fill = 0.65·`#1C2028` + 0.35·system colour,
+  2 px frame = system colour at 60 %, title S white at (10,8) wrapped to 124 px, max 2 lines, 19 px line
+  height, system short name S in system colour at (10,56). Looks finished, not like an error.
+
+### Panels (Triangle, Start, launch error) — all over the dimmed home screen
+Scrim 55 % over everything, then a 400-wide card, fill panel colour, 2 px top bar in the selected
+game's system colour, shadow as above (8 px). Section labels S muted UPPERCASE, left x=56 / 232.
+- **Details · Sort** (Triangle): card (40,32)–(439,247). Left column "SORT BY": rows 28 px apart from y=68
+  (`Recently played · Title · Recently added · System`), M text, highlighted row = white 12 % quad
+  (52,y)–(211,y+26) + 4x18 bar in system colour at x=52. Right column "DETAILS": title L at (232,68);
+  M lines at y=102+22k: long system name (system colour), `info`, `Added 12 Nov 2026`, `Played …` /
+  `Never played`, `Saved game` / `No saved game`. Hints at y=222 from x=232: `✕ Apply  ○ Close`.
+  Up/Down pick a sort, Cross applies (re-sorts, keeps the same game selected, closes), Circle/Triangle
+  close without change. Sort "System" = filter order, then title. Default sort: Recently played, then
+  never-played by title.
+- **Settings · About** (Start): same card. Rows full width (52..427): `Show system badges  Off/On`
+  (Left/Right/Cross toggles, saved in state.txt), `Reload library` (re-reads index.json, drops cover
+  cache). "ABOUT" label at y=134; M lines at y=148+22k: `TUPRP Launcher <version>`, `The Ultimate PSP
+  Revival Project`, `Memory Stick  ·  1.9 GB free of 7.4 GB`, `Library  ·  140 games, 7 systems`.
+  `○ Close` at (352,218).
+- **Launch error**: card (40,76)–(439,195): L `Can't start <title>` at (56,92), M `File missing` (or
+  `Player missing` for the EBOOT) at (56,124), S muted path at (56,148) middle-ellipsized to 368 px
+  (keep `ms0:/PSP/…/last/two`), `○ Back` at (352,170). Check `launch.eboot` and the first arg exist
+  *before* the Starting state, so this is the only failure a user sees.
+
+### Full-screen states (no row, no footer, wordmark stays)
+- **Empty library**: L `No games yet` centred top y=108, M secondary `Add games with TUPRP on your
+  computer` top y=140. Missing/unparseable index.json: `Library not found` / `Sync this Memory Stick
+  with TUPRP on your computer`. L/R/Triangle do nothing; Start still opens Settings (Reload library).
+- **Starting**: on Cross the selected cover scales 1.10 → 1.18 (ease-out, 200 ms), every other element
+  fades to 40 % (scrim `#0B0D11` 59 % with a hole for the cover), under the cover L `Starting <title>…`
+  at y=174 and M system name in system colour at y=204. At t=260 ms write state.txt, draw the final
+  frame **twice** (both buffers hold it, since LoadExec freezes the display), then chain-load.
+
+### Controls
+| Input | Home | Panel open |
+|---|---|---|
+| Left / Right, analog ±40 % | previous / next game (clamped, no wrap) | sort/setting value |
+| Up / Down | jump 10 games (clamped) | previous / next row |
+| L / R | previous / next filter: All, RPG Maker, GBA, GB/GBC, NES, PICO-8, Bitsy, LÖVE — **empty filters are skipped**, wraps around | — |
+| Cross | start game | apply / toggle |
+| Circle | nothing (HOME quits) | close |
+| Triangle | Details · Sort | close (Details only) |
+| Start | Settings · About | close (Settings only) |
+| Square, Select | unassigned (reserved) | — |
+Held Left/Right: first repeat after 320 ms, then every 90 ms; after 1.2 s of holding every 45 ms.
+Held Up/Down: repeat every 160 ms. Switching filters keeps the selected game if it is in the new
+filter, else selects the first. "GB/GBC" is one filter for `gb` + `gbc`; `unknown` only appears in All.
+
+### Motion (all time-based; nothing moves when nothing changes)
+- **Selection**: `pos` (float) eases from old to new index in 180 ms, ease-out cubic
+  (`1-(1-t)^3`). Scale, brightness and shadow of every cover follow `w = max(0, 1-|i-pos|)`:
+  scale `1+0.10w`, brightness `0.70+0.30w`, shadow alpha `0.5w`, frame alpha `w`. Under key repeat the
+  duration = min(180, repeat interval) so the row never lags the input. Title/info crossfade: old
+  fades out 80 ms, new fades in 100 ms (text only, no slide). Counter updates instantly.
+- **Filter change**: row + title/info slide 24 px *toward* the cycling direction while fading out
+  (100 ms), new content slides in 24 px from the opposite side while fading in (140 ms). The pill text
+  does the same with 12 px. Glow band crossfades to the new system colour over 240 ms (also on every
+  selection change across systems).
+- **Cover arrives late**: placeholder → cover alpha fade 160 ms in place. No pop, no scale.
+- **Panels**: scrim fades 0→55 % and the card rises 12 px while fading in, 160 ms ease-out; close =
+  120 ms reversed. Home underneath keeps its last frame (no animation while a panel is open).
+- **Boot**: whole screen fades in from black over 300 ms, landing on the last selected game.
+- No idle loops, no pulsing, no cursor blink. Budget: ≤ 40 draws per frame on the home screen.
+
+### 100+ games
+Only the filtered, sorted index array is walked; covers are textures in a 12-entry LRU
+(144x80 RGBA8888 swizzled = 46 KB each, ~0.6 MB). A loader thread (priority below main) decodes PNGs
+from a queue ordered by |i − pos|; main never blocks on I/O, requests ±3 around `pos` after each
+move, and drops queued items that are > 6 away. Over 12 entries → evict the farthest. Missing/bad file
+→ mark the game "no cover" for this session (placeholder, no retry). `saves_hint` is stat'ed only for
+the selected game, once per selection, on the loader thread; until known the line shows no
+"Saved game". Relative times come from `state.txt` last-played stamps vs. the RTC.
