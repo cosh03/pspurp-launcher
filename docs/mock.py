@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mockups for the TUPRP launcher home screen (DESIGN.md section 4).
+"""Mockups for the PSPURP launcher home screen (DESIGN.md section 4).
 
 Renders docs/mock-home.png (480x272), docs/mock-home@2x.png (nearest-neighbour 960x544)
 and docs/mock-details.png. Pillow only. Every coordinate here matches DESIGN.md.
@@ -333,7 +333,7 @@ def settings(sel=1, row=0):
         if v:
             d.text((416, y + 13), v, font=M, fill=TXT3, anchor="rm")
     d.text((56, 134), "ABOUT", font=S, fill=TXT3, anchor="lm")
-    about = [("TUPRP Launcher 0.1.0", TXT), ("The Ultimate PSP Revival Project", TXT2),
+    about = [("PSPURP Launcher 0.1.0", TXT), ("PSP Ultimate Revival Project", TXT2),
              ("Memory Stick  ·  1.9 GB free of 7.4 GB", TXT2), ("Library  ·  140 games, 7 systems", TXT2)]
     for i, (t, c) in enumerate(about):
         d.text((56, 148 + i * 22), t, font=M, fill=c, anchor="lt")
@@ -354,7 +354,7 @@ def mid_ellipsis(d, text, font, maxw):
     return cand
 
 
-def launch_error(sel=1, path="ms0:/PSP/GAME/TUPRP/games/mother-3/game.gba"):
+def launch_error(sel=1, path="ms0:/PSP/GAME/PSPURP/games/mother-3/game.gba"):
     """Card over the home screen: 400x120 at (40,76)."""
     img = home(sel).convert("RGBA")
     game = GAMES[sel]
@@ -393,7 +393,7 @@ if __name__ == "__main__":
     save(settings(sel=1), "mock-settings.png")
     save(home(sel=3), "mock-home-placeholder.png")
     save(home(sel=1, starting=True), "mock-starting.png")
-    save(message("No games yet", "Add games with TUPRP on your computer"), "mock-empty.png")
+    save(message("No games yet", "Add games with PSPURP on your computer"), "mock-empty.png")
     save(launch_error(sel=1), "mock-error.png")
-    save(message("Library not found", "Sync this Memory Stick with TUPRP on your computer"), "mock-noindex.png")
+    save(message("Library not found", "Sync this Memory Stick with PSPURP on your computer"), "mock-noindex.png")
     print("ok")

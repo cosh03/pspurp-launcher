@@ -1,4 +1,4 @@
-/* TUPRP launcher: the PSP home screen with game covers (see DESIGN.md section 4). MIT.
+/* PSPURP launcher: the PSP home screen with game covers (see DESIGN.md section 4). MIT.
  * Starts every system's games through their players (launch protocol in DESIGN.md section 2) and
  * is started again by them when the game quits. */
 #include <pspkernel.h>
@@ -20,12 +20,12 @@
 #include "launch.h"
 #include "device.h"
 
-PSP_MODULE_INFO("TUPRPLauncher", 0, 1, 0);
+PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-2048);
 
-#ifndef TUPRP_VERSION
-#define TUPRP_VERSION "1.1"
+#ifndef PSPURP_VERSION
+#define PSPURP_VERSION "1.1"
 #endif
 
 /* ---------------------------------------------------------------- colours */
@@ -162,7 +162,7 @@ static int exit_callback(int a, int b, void *c) {
 	return 0;
 }
 static int callback_thread(SceSize args, void *argp) {
-	int cbid = sceKernelCreateCallback("tuprp exit", exit_callback, NULL);
+	int cbid = sceKernelCreateCallback("pspurp exit", exit_callback, NULL);
 	sceKernelRegisterExitCallback(cbid);
 	sceKernelSleepThreadCB();
 	return 0;
@@ -325,7 +325,7 @@ static void draw_background(void) {
 }
 
 static void draw_wordmark(float alpha) {
-	const char *w = "TUPRP";
+	const char *w = "PSPURP";
 	float x = 16, y = baseline_mid(FACE_L, 24);
 	char ch[2] = {0, 0};
 	for (const char *p = w; *p; p++) {
@@ -617,7 +617,7 @@ static float panel_alpha(void) {
 /* ---------------------------------------------------------------- System (Start › System) */
 static void refresh_device(void) {
 	char path[340];
-	device_collect(&dev, "TUPRP Launcher " TUPRP_VERSION, 0);
+	device_collect(&dev, "PSPURP Launcher " PSPURP_VERSION, 0);
 	snprintf(path, sizeof path, "%s/device.json", own_dir);
 	int r = device_write(&dev, path);
 	extern unsigned device_stub_words[5][2];
@@ -695,7 +695,7 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 		}
 		hint(ICON_CROSS, 232, 230 + rise, "Choose", a);
 	} else {
-		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), "TUPRP on your computer reads this from the", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), "PSPURP on your computer reads this from the", col_alpha(C_MUTED, a), ALIGN_LEFT);
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 19), "memory stick (device.json).", col_alpha(C_MUTED, a), ALIGN_LEFT);
 	}
 	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
@@ -850,15 +850,15 @@ static void draw_panel(void) {
 			if (i == 0) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), st.badges ? "On" : "Off", col_alpha(C_MUTED, a), ALIGN_RIGHT);
 			if (i == 2) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), device_model_name(dev.model), col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
-		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 160 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 156 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
 		char l0[64], l3[64];
-		snprintf(l0, sizeof l0, "TUPRP Launcher %s", TUPRP_VERSION);
+		snprintf(l0, sizeof l0, "PSPURP Launcher %s", PSPURP_VERSION);
 		snprintf(l3, sizeof l3, "Library  \xC2\xB7  %d game%s, %d system%s", lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
-		const char *lines[3] = {l0, ms_free, l3};
-		for (int i = 0; i < 3; i++)
-			if (lines[i][0]) gfx_text(FACE_M, 56, baseline_top(FACE_M, 172 + 20 * i + rise), lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+		const char *lines[4] = {l0, "PSP Ultimate Revival Project", ms_free, l3};
+		for (int i = 0; i < 4; i++) /* name line in M, the rest in S (baselines 182, 199, 216, 233) */
+			if (lines[i][0]) gfx_text(i ? FACE_S : FACE_M, 56, 182 + 17 * i + rise, lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 230 + rise, "Close", a);
 	} else if (panel == P_SYSTEM) {
 		draw_system_panel(a, rise, acc);
@@ -1119,10 +1119,10 @@ static void handle_input(const Input *in) {
 int main(int argc, char *argv[]) {
 	scePowerSetClockFrequency(333, 333, 166);
 	pspSdkDisableFPUExceptions();
-	SceUID th = sceKernelCreateThread("tuprp callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
+	SceUID th = sceKernelCreateThread("pspurp callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 
-	snprintf(own_eboot, sizeof own_eboot, "%s", argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/TUPRP/EBOOT.PBP");
+	snprintf(own_eboot, sizeof own_eboot, "%s", argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/PSPURP/EBOOT.PBP");
 	snprintf(own_dir, sizeof own_dir, "%s", own_eboot);
 	char *s = strrchr(own_dir, '/');
 	if (s) *s = 0;
@@ -1135,8 +1135,13 @@ int main(int argc, char *argv[]) {
 		if (f) { fseek(f, 0, SEEK_END); n = ftell(f); fclose(f); }
 		if (n > 32 * 1024) remove(log_path);
 	}
-	const char *ret_tag = argc > 1 && argv[1] && !strncmp(argv[1], "tuprp-return=", 13) ? argv[1] + 13 : NULL;
-	logf_("boot %s argv0=%s argc=%d%s%s", TUPRP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
+	/* players pass "pspurp-return=<reason>"; "tuprp-return=" is the pre-rename tag (LÖVE player still sends it) */
+	const char *ret_tag = NULL;
+	if (argc > 1 && argv[1]) {
+		if (!strncmp(argv[1], "pspurp-return=", 14)) ret_tag = argv[1] + 14;
+		else if (!strncmp(argv[1], "tuprp-return=", 13)) ret_tag = argv[1] + 13;
+	}
+	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
@@ -1184,9 +1189,9 @@ int main(int argc, char *argv[]) {
 
 		gfx_begin(HEX(BG_BOTTOM, 255));
 		if (lib_status == LIB_MISSING || lib_status == LIB_BAD || lib_status == LIB_NOMEM)
-			draw_message("Library not found", "Sync this Memory Stick with TUPRP on your computer");
+			draw_message("Library not found", "Sync this Memory Stick with PSPURP on your computer");
 		else if (!lib.count)
-			draw_message("No games yet", "Add games with TUPRP on your computer");
+			draw_message("No games yet", "Add games with PSPURP on your computer");
 		else
 			draw_home();
 		if (panel) draw_panel();

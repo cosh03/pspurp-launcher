@@ -1,5 +1,5 @@
-# TUPRP launcher (pspdev: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
-TARGET = tuprp
+# PSPURP launcher (pspdev: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
+TARGET = pspurp
 OBJS = src/main.o src/gfx.o src/library.o src/json.o src/covers.o src/launch.o src/device_info.o src/device_psp.o \
        third_party/lodepng/lodepng.o
 
@@ -22,7 +22,7 @@ LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLo
 LIBS = -lpspgu -lpspctrl -lpsppower -lpsprtc -lm
 
 EXTRA_TARGETS = EBOOT.PBP
-PSP_EBOOT_TITLE = TUPRP
+PSP_EBOOT_TITLE = PSPURP
 PSP_EBOOT_ICON = assets/ICON0.PNG
 PSP_EBOOT_PIC1 = assets/PIC1.PNG
 PSP_FW_VERSION = 500

@@ -1,6 +1,6 @@
 /* Minimal JSON tokenizer: flat token array, keys own their value (value.parent = key). MIT. */
-#ifndef TUPRP_JSON_H
-#define TUPRP_JSON_H
+#ifndef PSPURP_JSON_H
+#define PSPURP_JSON_H
 
 typedef enum { J_OBJ, J_ARR, J_STR, J_PRIM } jtype;
 typedef struct { jtype type; int start, end, size, parent; } jtok;

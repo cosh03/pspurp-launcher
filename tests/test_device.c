@@ -16,7 +16,7 @@ static DeviceInfo base(void) {
 	d.battery_percent = 82;
 	d.ac_power = 1;
 	strcpy(d.time_iso, "2026-11-29T14:05:00");
-	strcpy(d.writer, "TUPRP Launcher 1.1 \"test\"");
+	strcpy(d.writer, "PSPURP Launcher 1.1 \"test\"");
 	return d;
 }
 

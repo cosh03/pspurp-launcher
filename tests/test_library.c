@@ -8,7 +8,7 @@
 static const char *J =
 "{ \"version\": 1, \"games\": [\n"
 " {\"id\":\"yume-nikki\",\"title\":\"Yume Nikki\",\"system\":\"rpgmaker\",\"cover\":\"covers/yume-nikki.png\",\n"
-"  \"launch\":{\"eboot\":\"ms0:/PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP\",\"args\":[\"ms0:/PSP/GAME/TUPRP/games/yume-nikki\"]},\n"
+"  \"launch\":{\"eboot\":\"ms0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP\",\"args\":[\"ms0:/PSP/GAME/PSPURP/games/yume-nikki\"]},\n"
 "  \"saves_hint\":\"ms0:/x/Save01.lsd\",\"added\":100,\"info\":\"RPG Maker 2003 \\u00b7 58 MB\"},\n"
 " {\"id\":\"goodboy\",\"title\":\"The \\\"Goodboy\\\" Galaxy\",\"system\":\"gba\",\"cover\":\"covers/goodboy.png\",\n"
 "  \"launch\":{\"eboot\":\"ms0:/PSP/GAME/RetroArch/cores/gpsp_libretro.PBP\",\"argv0\":\"ms0:/PSP/GAME/RetroArch/EBOOT.PBP\",\"args\":[\"ms0:/g.gba\"]},\n"
@@ -27,7 +27,7 @@ int main(void) {
 	Game *y = &lib.games[0], *g = &lib.games[1], *l = &lib.games[2], *w = &lib.games[3], *c = &lib.games[4];
 	assert(!strcmp(y->id, "yume-nikki") && y->sys == SYS_RPGMAKER);
 	assert(!strcmp(y->argv0, y->eboot));
-	assert(y->nargs == 1 && !strcmp(y->args[0], "ms0:/PSP/GAME/TUPRP/games/yume-nikki"));
+	assert(y->nargs == 1 && !strcmp(y->args[0], "ms0:/PSP/GAME/PSPURP/games/yume-nikki"));
 	assert(!strcmp(y->info, "RPG Maker 2003 \xC2\xB7 58 MB"));
 	assert(!strcmp(g->title, "The \"Goodboy\" Galaxy"));
 	assert(!strcmp(g->argv0, "ms0:/PSP/GAME/RetroArch/EBOOT.PBP") && g->added == 300);
@@ -56,10 +56,10 @@ int main(void) {
 	strcpy(st.last, "love1");
 	st.filter = SYS_LOVE; st.sort = SORT_SYSTEM; st.badges = 0;
 	lib.games[2].played = 5000; lib.games[0].played = 4000;
-	assert(state_save(&st, &lib, "/tmp/tuprp-state-test.txt") == 0);
+	assert(state_save(&st, &lib, "/tmp/pspurp-state-test.txt") == 0);
 	lib.games[2].played = lib.games[0].played = 0;
 	State st2;
-	assert(state_load(&st2, &lib, "/tmp/tuprp-state-test.txt") == 0);
+	assert(state_load(&st2, &lib, "/tmp/pspurp-state-test.txt") == 0);
 	assert(!strcmp(st2.last, "love1") && st2.filter == SYS_LOVE && st2.sort == SORT_SYSTEM && st2.badges == 0);
 	assert(lib.games[2].played == 5000 && lib.games[0].played == 4000);
 	n = library_view(&lib, -1, SORT_RECENT, idx);

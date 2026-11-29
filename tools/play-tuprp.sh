@@ -8,7 +8,7 @@ export HOME=$HOME/psp-easyrpg/emu-home-tuprp
 MS=$HOME/.config/ppsspp/PSP
 sed -i "s/^PSPModel = .*/PSPModel = 0/" $MS/SYSTEM/ppsspp.ini
 Xvfb $D -screen 0 1024x768x24 >/dev/null 2>&1 & XP=$!; sleep 1
-DISPLAY=$D PPSSPPSDL --windowed --log=$OUT/ppsspp.log $MS/GAME/${GAMEDIR:-TUPRP}/EBOOT.PBP >/dev/null 2>&1 & PP=$!
+DISPLAY=$D PPSSPPSDL --windowed --log=$OUT/ppsspp.log $MS/GAME/${GAMEDIR:-PSPURP}/EBOOT.PBP >/dev/null 2>&1 & PP=$!
 sleep 3; WID=$(DISPLAY=$D xdotool search --pid $PP 2>/dev/null | tail -1)
 for s in $STEPS; do
   IFS=: read -r cmd a b <<<"$s"

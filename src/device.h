@@ -4,8 +4,8 @@
  * device_info.c  platform-neutral: model names, CFW naming, permanence, JSON writer, staged.json
  * device_psp.c   gathers the values on the PSP (user-mode calls and the CFW's own user APIs, each
  *                only when its import was really linked) */
-#ifndef TUPRP_DEVICE_H
-#define TUPRP_DEVICE_H
+#ifndef PSPURP_DEVICE_H
+#define PSPURP_DEVICE_H
 
 #define DEV_UNKNOWN (-1)
 
@@ -35,7 +35,7 @@ typedef struct {
 	double ms_free_mb, ms_total_mb;
 	char time_iso[32];       /* local time "2026-11-29T14:05:00" */
 	unsigned long unix_time;
-	char writer[48];         /* "TUPRP Launcher 1.1" */
+	char writer[48];         /* "PSPURP Launcher 1.1" */
 } DeviceInfo;
 
 /* Infinity's flash1:/config.inf (libconfig: header + named entries, plain strings): the CFW picked in its

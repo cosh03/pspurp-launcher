@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a PPSSPP test memory stick for the launcher (run on moonfall; Pillow + pspdev unpack-pbp).
 
-Usage: mktestcard.py <ms root>   (e.g. ~/psp-easyrpg/ms-tuprp; makes <root>/PSP/GAME/TUPRP + RetroArch)
+Usage: mktestcard.py <ms root>   (e.g. ~/psp-easyrpg/ms-tuprp; makes <root>/PSP/GAME/PSPURP + RetroArch)
 Players/games come from ~/psp-easyrpg (see SRC below); a missing player still lists its game so the
 "Player missing" error can be tested. Big files are hard links (cp -al), never copies."""
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -12,8 +12,8 @@ H = Path.home() / 'psp-easyrpg'
 MS = H / 'ms/PSP/GAME'
 root = Path(sys.argv[1]).expanduser()
 G = root / 'PSP/GAME'
-T = G / 'TUPRP'
-M0 = 'ms0:/PSP/GAME/TUPRP'
+T = G / 'PSPURP'
+M0 = 'ms0:/PSP/GAME/PSPURP'
 
 PLAYERS = {  # system dir -> (EBOOT, extra files/dirs to link next to it)
     'easyrpg': (os.environ.get('ERPG_EBOOT', str(H / 'player-tuprp-EBOOT.PBP')), []),

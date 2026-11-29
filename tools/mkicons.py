@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XMB artwork: assets/ICON0.PNG (144x80) and assets/PIC1.PNG (480x272), the TUPRP wordmark on the
+"""XMB artwork: assets/ICON0.PNG (144x80) and assets/PIC1.PNG (480x272), the PSPURP wordmark on the
 launcher's background (DESIGN.md section 4). Runs on the PC (Pillow)."""
 from PIL import Image, ImageDraw, ImageFont
 
@@ -37,7 +37,7 @@ def stripe(d, cx, y, w, h):
 k = 4
 icon = bg(144 * k, 80 * k)
 d = ImageDraw.Draw(icon)
-tracked(d, (72 * k, 36 * k), 'TUPRP', ImageFont.truetype(BOLD, 30 * k), '#F2F4F7', 3 * k)
+tracked(d, (72 * k, 36 * k), 'PSPURP', ImageFont.truetype(BOLD, 26 * k), '#F2F4F7', 3 * k)
 stripe(d, 72 * k, 56 * k, 84 * k, 3 * k)
 icon.resize((144, 80), Image.LANCZOS).save('assets/ICON0.PNG')
 
@@ -49,7 +49,7 @@ for x in range(480):
     gd.line((x, 96, x, 176), fill=(0x4F, 0x8E, 0xF7, a))
 pic.alpha_composite(glow)
 d = ImageDraw.Draw(pic)
-tracked(d, (240, 128), 'TUPRP', ImageFont.truetype(BOLD, 44), '#F2F4F7', 6)
-d.text((240, 160), 'The Ultimate PSP Revival Project', font=ImageFont.truetype(MED, 16), fill='#AEB6C4', anchor='mm')
+tracked(d, (240, 128), 'PSPURP', ImageFont.truetype(BOLD, 44), '#F2F4F7', 6)
+d.text((240, 160), 'PSP Ultimate Revival Project', font=ImageFont.truetype(MED, 16), fill='#AEB6C4', anchor='mm')
 pic.convert('RGB').save('assets/PIC1.PNG')
 print('assets/ICON0.PNG assets/PIC1.PNG')

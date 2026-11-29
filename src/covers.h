@@ -1,5 +1,5 @@
-#ifndef TUPRP_COVERS_H
-#define TUPRP_COVERS_H
+#ifndef PSPURP_COVERS_H
+#define PSPURP_COVERS_H
 #include "gfx.h"
 #include "library.h"
 

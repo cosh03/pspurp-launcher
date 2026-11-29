@@ -1,6 +1,6 @@
 /* Tiny sceGu 2D layer: rects, gradients, textures, baked bitmap text. MIT. */
-#ifndef TUPRP_GFX_H
-#define TUPRP_GFX_H
+#ifndef PSPURP_GFX_H
+#define PSPURP_GFX_H
 #include <stdint.h>
 
 #define SCR_W 480

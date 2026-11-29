@@ -1,6 +1,6 @@
 /* The game library (library/index.json) and the launcher state (state.txt). Platform-neutral C. MIT. */
-#ifndef TUPRP_LIBRARY_H
-#define TUPRP_LIBRARY_H
+#ifndef PSPURP_LIBRARY_H
+#define PSPURP_LIBRARY_H
 
 #define MAX_ARGS 6
 

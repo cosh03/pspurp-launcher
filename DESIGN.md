@@ -1,27 +1,28 @@
-# TUPRP launcher — design brief
+# PSPURP launcher — design brief
 
-One XMB icon ("TUPRP") opens a native home screen with game covers. Every system's game starts
-from it, and quitting a game comes back to it on the same game.
+One XMB icon ("PSPURP") opens a native home screen with game covers. Every system's game starts
+from it, and quitting a game comes back to it on the same game. PSPURP = PSP Ultimate Revival Project
+(formerly TUPRP; the source folder keeps its old name `tuprp-launcher`, other tools reference it).
 
 ## 1. Card layout (written by the PC app)
 
 ```
-PSP/GAME/TUPRP/EBOOT.PBP              the launcher (title "TUPRP", ICON0 144x80, PIC1 480x272)
-PSP/GAME/TUPRP/kernel_functions.prx   chain-load helper (copied from RetroArch 1.21.0, GPL)
-PSP/GAME/TUPRP/state.txt              launcher state (written by the launcher only)
-PSP/GAME/TUPRP/library/index.json     the library (written by the PC app only)
-PSP/GAME/TUPRP/library/covers/<id>.png
-PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP   + config.ini        RPG Maker 2000/2003 (EasyRPG)
-PSP/GAME/TUPRP/players/pico8/EBOOT.PBP     + cdata/ psp.ini    PICO-8 (FAKE-08)
-PSP/GAME/TUPRP/players/bitsy/EBOOT.PBP                         Bitsy
-PSP/GAME/TUPRP/players/love/EBOOT.PBP      + shared wrapper    LÖVE (LOVE-WrapLua native)
-PSP/GAME/TUPRP/games/<id>/…           one folder per game (the game's files, saves where the
+PSP/GAME/PSPURP/EBOOT.PBP              the launcher (title "PSPURP", ICON0 144x80, PIC1 480x272)
+PSP/GAME/PSPURP/kernel_functions.prx   chain-load helper (copied from RetroArch 1.21.0, GPL)
+PSP/GAME/PSPURP/state.txt              launcher state (written by the launcher only)
+PSP/GAME/PSPURP/library/index.json     the library (written by the PC app only)
+PSP/GAME/PSPURP/library/covers/<id>.png
+PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP   + config.ini        RPG Maker 2000/2003 (EasyRPG)
+PSP/GAME/PSPURP/players/pico8/EBOOT.PBP     + cdata/ psp.ini    PICO-8 (FAKE-08)
+PSP/GAME/PSPURP/players/bitsy/EBOOT.PBP                         Bitsy
+PSP/GAME/PSPURP/players/love/EBOOT.PBP      + shared wrapper    LÖVE (LOVE-WrapLua native)
+PSP/GAME/PSPURP/games/<id>/…           one folder per game (the game's files, saves where the
                                       player keeps them)
 PSP/GAME/RetroArch/                   RetroArch 1.21.0 + our patched cores (GBA/GB/GBC/NES);
                                       stays there: RetroArch uses its own folder as cwd
 ```
 
-The XMB only looks one level deep, so nothing under `TUPRP/` shows up as an extra icon.
+The XMB only looks one level deep, so nothing under `PSPURP/` shows up as an extra icon.
 
 `<id>`: `[a-z0-9-]`, 1–32 characters, unique, stable across syncs (the PC app's library id).
 
@@ -37,11 +38,11 @@ The XMB only looks one level deep, so nothing under `TUPRP/` shows up as an extr
       "system": "rpgmaker",
       "cover": "covers/yume-nikki.png",
       "launch": {
-        "eboot": "ms0:/PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP",
-        "argv0": "ms0:/PSP/GAME/TUPRP/players/easyrpg/EBOOT.PBP",
-        "args": ["ms0:/PSP/GAME/TUPRP/games/yume-nikki"]
+        "eboot": "ms0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP",
+        "argv0": "ms0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP",
+        "args": ["ms0:/PSP/GAME/PSPURP/games/yume-nikki"]
       },
-      "saves_hint": "ms0:/PSP/GAME/TUPRP/games/yume-nikki/Save01.lsd",
+      "saves_hint": "ms0:/PSP/GAME/PSPURP/games/yume-nikki/Save01.lsd",
       "added": 1764400000,
       "info": "RPG Maker 2003 · 58 MB"
     }
@@ -58,7 +59,7 @@ The XMB only looks one level deep, so nothing under `TUPRP/` shows up as an extr
   the target sees as argv[0]. `launch.args`: argv[1..]. The launcher always appends its own EBOOT
   path as the **last** argument (the return path). Example RetroArch (GBA):
   `eboot = ms0:/PSP/GAME/RetroArch/cores/gpsp_libretro.PBP`,
-  `argv0 = ms0:/PSP/GAME/RetroArch/EBOOT.PBP`, `args = ["ms0:/PSP/GAME/TUPRP/games/<id>/game.gba"]`
+  `argv0 = ms0:/PSP/GAME/RetroArch/EBOOT.PBP`, `args = ["ms0:/PSP/GAME/PSPURP/games/<id>/game.gba"]`
   → the core gets argv[1] = ROM, argv[2] = return.
 - `saves_hint` (optional): a file, or a folder (counts when it holds at least one entry). Present
   → "Saved game" in the info line. The launcher checks it lazily, only for the selected game.
@@ -88,7 +89,8 @@ at the next HOME. The launcher honours every exit callback.
 
 Every other exit path of a player (quit, error screen, exit()/abort(), out of memory) goes through one
 leave helper. When it returns to the launcher it passes `argv[0] = the launcher EBOOT, argv[1] =
-"tuprp-return=<quit|error|oom>"` (logged in launcher.log).
+"pspurp-return=<quit|error|oom>"` (the launcher also accepts the pre-rename tag
+"tuprp-return=", still sent by the LÖVE player) (logged in launcher.log).
 
 Every player also writes `lastrun.log` in the game's folder (format: rpg-pocket `core/runlog.py`):
 header, memory, milestones, stats every 30 s, every error, `exit=<reason>` and `leave=` last; a file
@@ -100,7 +102,7 @@ about 51 MB on a PSP-2000/3000/Street; a PSP-1000 ignores the flag (about 19-22 
 Chain-load = `kernel_functions.prx` (RetroArch's, loaded into the kernel partition) →
 `exitspawn_kernel(eboot, argsize, argp)` = `sceKernelLoadExecVSHMs2` with key "game"; argp is the
 NUL-separated argv. A player looks for the prx next to its own EBOOT, then in the folder of the
-return EBOOT (`PSP/GAME/TUPRP/`), then `ms0:/PSP/GAME/RetroArch/`. Fallback: user-mode
+return EBOOT (`PSP/GAME/PSPURP/`), then `ms0:/PSP/GAME/RetroArch/`. Fallback: user-mode
 `sceKernelLoadExec` (works on some CFWs).
 
 The launcher writes `state.txt` (last selected id, filter, sort, last-played times) **before**
@@ -130,7 +132,7 @@ all drawn by `docs/mock.py` with the exact coordinates below. One screen, one ro
   badges, placeholder titles, section labels (UPPERCASE), paths. Nothing smaller, ever.
 - Atlas: Latin-1 (U+0020–U+00FF) + `· — … ‘ ’ “ ”` (U+00B7 is in Latin-1; add U+2014 U+2026 U+2018
   U+2019 U+201C U+201D). 8-bit alpha, white text tinted by vertex colour. Long text: cut and append "…".
-- Wordmark = the text `TUPRP` in L, colour `#F2F4F7`, tracking +4 px, at x=16, vertically centred on y=24.
+- Wordmark = the text `PSPURP` in L, colour `#F2F4F7`, tracking +4 px, at x=16, vertically centred on y=24.
   No icon. (The ICON0/PIC1 use the same wordmark.)
 
 ### Colours
@@ -180,8 +182,9 @@ game's system colour, shadow as above (8 px). Section labels S muted UPPERCASE, 
   never-played by title.
 - **Settings · About** (Start): same card. Rows full width (52..427): `Show system badges  Off/On`
   (Left/Right/Cross toggles, saved in state.txt), `Reload library` (re-reads index.json, drops cover
-  cache). "ABOUT" label at y=134; M lines at y=148+22k: `TUPRP Launcher <version>`, `The Ultimate PSP
-  Revival Project`, `Memory Stick  ·  1.9 GB free of 7.4 GB`, `Library  ·  140 games, 7 systems`.
+  cache), `System` (opens the System panel). "ABOUT" label at y=156; baselines 182+17k: M `PSPURP Launcher
+  <version>`, then S `PSP Ultimate Revival Project`, `Memory Stick  ·  1.9 GB free of 7.4 GB`,
+  `Library  ·  140 games, 7 systems`.
   `○ Close` at (352,218).
 - **Launch error**: card (40,76)–(439,195): L `Can't start <title>` at (56,92), M `File missing` (or
   `Player missing` for the EBOOT) at (56,124), S muted path at (56,148) middle-ellipsized to 368 px
@@ -189,9 +192,9 @@ game's system colour, shadow as above (8 px). Section labels S muted UPPERCASE, 
   *before* the Starting state, so this is the only failure a user sees.
 
 ### Full-screen states (no row, no footer, wordmark stays)
-- **Empty library**: L `No games yet` centred top y=108, M secondary `Add games with TUPRP on your
+- **Empty library**: L `No games yet` centred top y=108, M secondary `Add games with PSPURP on your
   computer` top y=140. Missing/unparseable index.json: `Library not found` / `Sync this Memory Stick
-  with TUPRP on your computer`. L/R/Triangle do nothing; Start still opens Settings (Reload library).
+  with PSPURP on your computer`. L/R/Triangle do nothing; Start still opens Settings (Reload library).
 - **Starting**: on Cross the selected cover scales 1.10 → 1.18 (ease-out, 200 ms), every other element
   fades to 40 % (scrim `#0B0D11` 59 % with a hole for the cover), under the cover L `Starting <title>…`
   at y=174 and M system name in system colour at y=204. At t=260 ms write state.txt, draw the final
@@ -239,10 +242,10 @@ the selected game, once per selection, on the loader thread; until known the lin
 
 ## 5. Device report and CFW installers (Start › System)
 
-On every start the launcher writes `PSP/GAME/TUPRP/device.json` (the PC app reads it):
+On every start the launcher writes `PSP/GAME/PSPURP/device.json` (the PC app reads it):
 
 ```json
-{ "version": 1, "writer": "TUPRP Launcher 1.1", "time": "2026-11-29T14:05:00", "unix_time": 1795949946,
+{ "version": 1, "writer": "PSPURP Launcher 1.1", "time": "2026-11-29T14:05:00", "unix_time": 1795949946,
   "model": {"code": 10, "generation": "11g", "name": "PSP Street (E1000)", "ram_mb": 64},
   "firmware": {"version": "6.61", "devkit": "0x06060110"},
   "cfw": {"name": "PRO", "family": "pro", "hen_version": 4099, "hen_minor": 0, "ark_loader": "",
@@ -261,7 +264,7 @@ magic 0xB00B1E55), pro (0x1003 PRO-C, 0x1004 PRO-D), me, other, none (nothing li
 `permanent`: true for ARK exploit_id "cIPL"/"Infinity" or a loaded Infinity, false for ARK "Live" and
 PRO/ME without Infinity, null when it can't be told.
 
-`PSP/GAME/TUPRP/staged.json` (written by the PC app only) lists installers it put on the card:
+`PSP/GAME/PSPURP/staged.json` (written by the PC app only) lists installers it put on the card:
 
 ```json
 { "version": 1, "items": [ {"action": "persist", "tool": "Infinity", "version": "2.0.3",
