@@ -26,6 +26,9 @@ PSP_EBOOT_TITLE = TUPRP
 PSP_EBOOT_ICON = assets/ICON0.PNG
 PSP_EBOOT_PIC1 = assets/PIC1.PNG
 PSP_FW_VERSION = 500
+# MEMSIZE=1: the extended memory of 64 MB models for the launcher and, should the CFW keep the first
+# EBOOT's memory layout across chain-loads (PPSSPP does), for the players it starts. A PSP-1000 ignores it.
+PSP_LARGE_MEMORY = 1
 BUILD_PRX = 0
 
 PSPSDK = $(shell psp-config --pspsdk-path)
