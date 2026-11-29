@@ -24,6 +24,9 @@ typedef struct {
 	char ark_exploit[16];    /* "Live", "cIPL", "DC", or a game exploit name */
 	int inf_linked;          /* Infinity's libinfinityUser present */
 	int inf_version;         /* infGetVersion: major<<24 | minor<<12 | patch */
+	int inf_installed;       /* flash0:/kd/infinityctrl.prx exists (Infinity is installed, booted or not) */
+	int inf_config;          /* 1 = flash1:/config.inf was read */
+	char inf_compat[8];      /* CFW Infinity boots ("inf_boot_compat_path"): "pro", "me", "" none/unknown */
 	int emulator;            /* running in PPSSPP (best guess) */
 	long user_free_kb;       /* sceKernelTotalFreeMemSize at the time of the report */
 	long user_max_kb;        /* sceKernelMaxFreeMemSize */
@@ -34,6 +37,10 @@ typedef struct {
 	unsigned long unix_time;
 	char writer[48];         /* "TUPRP Launcher 1.1" */
 } DeviceInfo;
+
+/* Infinity's flash1:/config.inf (libconfig: header + named entries, plain strings): the CFW picked in its
+ * Configuration page is entry "inf_boot_compat_path" = flash0:/kd/procompat.bin or mecompat.bin */
+void device_parse_inf_config(DeviceInfo *d, const char *buf, int len);
 
 /* derived */
 const char *device_model_name(int model);     /* "PSP-1000", "PSP Street (E1000)", "Unknown" */
@@ -59,9 +66,22 @@ typedef struct {
 typedef struct { StagedItem items[MAX_STAGED]; int count; } Staged;
 int staged_parse(Staged *st, const char *text, int len);   /* 0 ok, <0 bad */
 const StagedItem *staged_find(const Staged *st, const char *action);
+/* 1 when the item is an updater-type EBOOT (PSP/GAME/UPDATE/EBOOT.PBP, e.g. Infinity): the firmware only
+ * starts it with the memory-stick updater apitype, never as a game (XMB error 80020148). The same path
+ * rule as ARK's menu (arkMenu Eboot::getEbootType). Other staged installers (CustomIPL) are homebrew. */
+int staged_is_updater(const StagedItem *it);
+
+/* memory-stick updater apitype (PSP_INIT_APITYPE_MS1 in ARK-4 pspinit.h = sceKernelLoadExecVSHMs1;
+ * arkMenu's UPDATER_RUNLEVEL), started with key "updater" */
+#define APITYPE_MS_UPDATER 0x140
 
 /* PSP side (device_psp.c) */
 void device_collect(DeviceInfo *d, const char *writer, long heap_kb);
 int device_write(const DeviceInfo *d, const char *path);
+/* sctrlKernelLoadExecVSHWithApitype(apitype, file, {argp = file, key}) through SystemCtrlForUser
+ * (PRO and ARK export it, NID 0x2D10FB28). Returns 1 and the call's result in *result when the export
+ * is linked (only returns at all on failure), 0 when it is missing (nothing was called). */
+int device_can_load_exec_apitype(void);
+int device_load_exec_apitype(int apitype, const char *file, const char *key, int *result);
 
 #endif

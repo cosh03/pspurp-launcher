@@ -9,6 +9,7 @@
  * unlinked stub is left as "jr ra; nop" or points at the "not linked" syscall 0x15, and is never called. */
 #include "device.h"
 #include <pspkernel.h>
+#include <psploadexec_kernel.h>
 #include <psppower.h>
 #include <psprtc.h>
 #include <pspiofilemgr.h>
@@ -21,6 +22,7 @@ int dev_sctrlHENGetVersion(void);
 int dev_sctrlHENGetMinorVersion(void);
 void *dev_sctrlArkGetConfig(void *conf);
 int dev_sctrlSEGetVersion(void);
+int dev_sctrlKernelLoadExecVSHWithApitype(int apitype, const char *file, struct SceKernelLoadExecVSHParam *param);
 int dev_kuKernelGetModel(void);
 int dev_infGetVersion(void);
 
@@ -39,10 +41,10 @@ int dev_infGetVersion(void);
 	"	.pushsection .sceStub.text, \"ax\", @progbits\n__dstub_text_" #lib ":\n	.set noreorder\n" \
 	funcs "	.popsection\n	.set pop\n")
 
-LIBSTUB(SystemCtrlForUser, 0004,
-        "	.word 0x1090A2E1\n	.word 0x5328B431\n	.word 0xB00B1E55\n	.word 0xB47C9D77\n",
+LIBSTUB(SystemCtrlForUser, 0005,
+        "	.word 0x1090A2E1\n	.word 0x5328B431\n	.word 0xB00B1E55\n	.word 0xB47C9D77\n	.word 0x2D10FB28\n",
         STUB(dev_sctrlHENGetVersion) STUB(dev_sctrlHENGetMinorVersion) STUB(dev_sctrlArkGetConfig)
-        STUB(dev_sctrlSEGetVersion));
+        STUB(dev_sctrlSEGetVersion) STUB(dev_sctrlKernelLoadExecVSHWithApitype));
 LIBSTUB(KUBridge, 0001, "	.word 0x24331850\n", STUB(dev_kuKernelGetModel));
 LIBSTUB(libinfinityUser, 0001, "	.word 0x0527FEC1\n", STUB(dev_infGetVersion));
 
@@ -122,6 +124,19 @@ void device_collect(DeviceInfo *d, const char *writer, long heap_kb) {
 			d->inf_version = v;
 		}
 	}
+	/* Infinity in flash: its files and the CFW picked in its Configuration page (user-mode reads) */
+	SceIoStat ist;
+	if (sceIoGetstat("flash0:/kd/infinityctrl.prx", &ist) >= 0) d->inf_installed = 1;
+	{
+		static char cfg[4096];
+		SceUID fd = sceIoOpen("flash1:/config.inf", PSP_O_RDONLY, 0);
+		if (fd >= 0) {
+			int n = sceIoRead(fd, cfg, sizeof cfg);
+			sceIoClose(fd);
+			if (n > 0) device_parse_inf_config(d, cfg, n);
+		} else if ((unsigned)fd == 0x80010002) d->inf_config = 1;   /* no file yet: nothing picked */
+	}
+	if (d->inf_linked) d->inf_installed = 1;
 	/* a real PSP that runs this EBOOT has a CFW exporting SystemCtrlForUser */
 	d->emulator = !d->hen_linked && !d->inf_linked;
 
@@ -160,4 +175,23 @@ int device_write(const DeviceInfo *d, const char *path) {
 	int ok = fwrite(buf, 1, n, f) == (size_t)n;
 	fclose(f);
 	return ok ? 0 : -3;
+}
+
+int device_can_load_exec_apitype(void) {
+	return stub_linked((void *)dev_sctrlKernelLoadExecVSHWithApitype);
+}
+
+int device_load_exec_apitype(int apitype, const char *file, const char *key, int *result) {
+	if (!device_can_load_exec_apitype()) return 0;
+	/* argp = the EBOOT path, as the XMB and ARK's menu pass it (Eboot::executeUpdate) */
+	static char path[256];
+	static struct SceKernelLoadExecVSHParam p;
+	snprintf(path, sizeof path, "%s", file);
+	memset(&p, 0, sizeof p);
+	p.size = sizeof p;
+	p.args = strlen(path) + 1;
+	p.argp = path;
+	p.key = key;
+	*result = dev_sctrlKernelLoadExecVSHWithApitype(apitype, path, &p);
+	return 1;
 }

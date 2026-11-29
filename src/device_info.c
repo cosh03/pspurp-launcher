@@ -56,11 +56,40 @@ static void inf_text(int v, char *out, int len) {
 	snprintf(out, len, "Infinity %d.%d.%d", (v >> 24) & 0x7F, (v >> 12) & 0xFFF, v & 0xFFF);
 }
 
+static const char *find_bytes(const char *h, int hl, const char *n) {
+	int nl = (int)strlen(n);
+	for (int i = 0; i + nl <= hl; i++)
+		if (!memcmp(h + i, n, nl)) return h + i;
+	return NULL;
+}
+
+void device_parse_inf_config(DeviceInfo *d, const char *buf, int len) {
+	d->inf_config = 1;
+	d->inf_compat[0] = 0;
+	const char *k = find_bytes(buf, len, "inf_boot_compat_path");
+	if (!k) return;
+	int rest = len - (int)(k - buf);
+	/* the value follows its name; an unpicked CFW is stored as "" */
+	if (find_bytes(k, rest < 96 ? rest : 96, "procompat")) snprintf(d->inf_compat, sizeof d->inf_compat, "pro");
+	else if (find_bytes(k, rest < 96 ? rest : 96, "mecompat")) snprintf(d->inf_compat, sizeof d->inf_compat, "me");
+}
+
 int device_permanence(const DeviceInfo *d, char *how, int len) {
 	how[0] = 0;
+	const char *pick = !strcmp(d->inf_compat, "pro") ? " (boots PRO)" : !strcmp(d->inf_compat, "me") ? " (boots ME)" : "";
 	if (d->inf_linked) {               /* Infinity boots the CFW on every power-on */
 		inf_text(d->inf_version, how, len);
+		snprintf(how + strlen(how), len - (int)strlen(how), "%s", pick);
 		return PERM_YES;
+	}
+	if (d->inf_installed) {            /* installed in flash0; is a CFW picked in its Configuration page? */
+		if (d->inf_compat[0]) { snprintf(how, len, "Infinity%s", pick); return PERM_YES; }
+		if (d->inf_config) {
+			snprintf(how, len, "Infinity installed, no CFW picked yet (start Infinity again, pick PRO)");
+			return PERM_NO;
+		}
+		snprintf(how, len, "Infinity installed (its settings could not be read)");
+		return PERM_UNKNOWN;
 	}
 	int fam = device_cfw_family(d);
 	if (fam == CFW_ARK) {
@@ -130,7 +159,10 @@ int device_json(const DeviceInfo *d, char *out, int len) {
 		char iv[32];
 		snprintf(iv, sizeof iv, "%d.%d.%d", (d->inf_version >> 24) & 0x7F, (d->inf_version >> 12) & 0xFFF, d->inf_version & 0xFFF);
 		APPEND_STR(iv);
-	} else APPEND("null");
+	} else if (d->inf_installed) APPEND_STR("installed");
+	else APPEND("null");
+	APPEND(", \"infinity_cfw\": ");
+	APPEND_STR(d->inf_compat);
 	APPEND(", \"permanent\": %s, \"how\": ", TRI(perm));
 	APPEND_STR(how);
 	APPEND("},\n");
@@ -178,4 +210,16 @@ const StagedItem *staged_find(const Staged *st, const char *action) {
 	for (int i = 0; i < st->count; i++)
 		if (!strcmp(st->items[i].action, action)) return &st->items[i];
 	return NULL;
+}
+
+int staged_is_updater(const StagedItem *it) {
+	static const char tail[] = "/PSP/GAME/UPDATE/EBOOT.PBP";
+	size_t l = strlen(it->eboot), t = sizeof tail - 1;
+	if (l < t) return 0;
+	for (size_t i = 0; i < t; i++) {
+		char c = it->eboot[l - t + i];
+		if (c >= 'a' && c <= 'z') c -= 32;
+		if (c != tail[i]) return 0;
+	}
+	return 1;
 }

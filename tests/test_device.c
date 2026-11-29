@@ -86,7 +86,33 @@ int main(void) {
 	const StagedItem *p = staged_find(&st, "persist");
 	assert(p && !strcmp(p->tool, "Infinity") && p->min_battery == 75);
 	assert(!staged_find(&st, "update"));
+	assert(staged_is_updater(p));
+	StagedItem u = *p;
+	snprintf(u.eboot, sizeof u.eboot, "ms0:/psp/game/update/eboot.pbp");
+	assert(staged_is_updater(&u));
+	snprintf(u.eboot, sizeof u.eboot, "ms0:/PSP/GAME/CustomIPL/EBOOT.PBP");
+	assert(!staged_is_updater(&u));
+	snprintf(u.eboot, sizeof u.eboot, "EBOOT.PBP");
+	assert(!staged_is_updater(&u));
 	assert(staged_parse(&st, "[]", 2) < 0);
+	/* Infinity installed in flash, PRO picked in its Configuration page, not linked */
+	DeviceInfo e;
+	memset(&e, 0, sizeof e);
+	e.model = -1;
+	e.inf_installed = 1;
+	char ihow[96];
+	assert(device_permanence(&e, ihow, sizeof ihow) == PERM_UNKNOWN);
+	static const char CFG[] = "INF\x01\x01\0\0\0\x30\0\0\0\x2a\0\0\0inf_boot_compat_path\0flash0:/kd/procompat.bin";
+	device_parse_inf_config(&e, CFG, sizeof CFG - 1);
+	assert(!strcmp(e.inf_compat, "pro"));
+	assert(device_permanence(&e, ihow, sizeof ihow) == PERM_YES && strstr(ihow, "PRO"));
+	assert(device_json(&e, buf, sizeof buf) > 0 && strstr(buf, "\"infinity\": \"installed\"") && strstr(buf, "\"permanent\": true"));
+	static const char CFG2[] = "INF\x01\x01\0\0\0inf_boot_compat_path\0\0";
+	device_parse_inf_config(&e, CFG2, sizeof CFG2 - 1);
+	assert(!e.inf_compat[0] && device_permanence(&e, ihow, sizeof ihow) == PERM_NO);
+	e.inf_linked = 1; e.inf_version = (2 << 24) | (3 << 0);
+	device_parse_inf_config(&e, CFG, sizeof CFG - 1);
+	assert(device_permanence(&e, ihow, sizeof ihow) == PERM_YES && !strcmp(ihow, "Infinity 2.0.3 (boots PRO)"));
 	puts("device tests ok");
 	return 0;
 }

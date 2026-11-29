@@ -108,7 +108,7 @@ static int old_filter;
 static unsigned filt_t0;
 static int filt_anim;
 
-enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM };
+enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO };
 #define SETTINGS_ROWS 3
 #define C_OK HEX(0x6DBE45, 255)
 #define C_WARN HEX(0xF2706B, 255)
@@ -119,6 +119,7 @@ static Staged staged;
 static const StagedItem *sys_actions[2];
 static int nsys_actions;
 static const StagedItem *confirm_item;
+static char howto_why[96];   /* P_HOWTO: why the launcher did not start the installer itself */
 static int panel, panel_closing, panel_row;
 static unsigned panel_t0;
 static char err_title[160], err_what[80], err_path[300];
@@ -628,9 +629,10 @@ static void refresh_device(void) {
 	logf_("stubs %08X:%08X %08X:%08X %08X:%08X %08X:%08X %08X:%08X", device_stub_words[0][0], device_stub_words[0][1],
 	      device_stub_words[1][0], device_stub_words[1][1], device_stub_words[2][0], device_stub_words[2][1],
 	      device_stub_words[3][0], device_stub_words[3][1], device_stub_words[4][0], device_stub_words[4][1]);
-	logf_("device %s fw=%08X hen=%d/%X ark=%s inf=%d batt=%d ac=%d write=%d", device_model_name(dev.model), dev.devkit,
-	      dev.hen_linked, (unsigned)dev.hen_version, dev.ark_linked ? dev.ark_exploit : "-", dev.inf_linked,
-	      dev.battery_percent, dev.ac_power, r);
+	logf_("device %s fw=%08X hen=%d/%X ark=%s inf=%d inf_flash=%d inf_cfg=%d inf_cfw=%s apitype_export=%d batt=%d ac=%d write=%d",
+	      device_model_name(dev.model), dev.devkit, dev.hen_linked, (unsigned)dev.hen_version,
+	      dev.ark_linked ? dev.ark_exploit : "-", dev.inf_linked, dev.inf_installed, dev.inf_config,
+	      dev.inf_compat[0] ? dev.inf_compat : "-", device_can_load_exec_apitype(), dev.battery_percent, dev.ac_power, r);
 	/* installers the PC app put on the card */
 	nsys_actions = 0;
 	memset(&staged, 0, sizeof staged);
@@ -717,14 +719,23 @@ static void draw_confirm_panel(float a, float rise, unsigned acc) {
 	gfx_text(FACE_L, 56, baseline_top(FACE_L, 32 + rise), persist ? "Make CFW permanent" : "Update CFW",
 	         col_alpha(C_TEXT, a), ALIGN_LEFT);
 	snprintf(v, sizeof v, "This starts %s %s. It changes the", it->tool, it->version);
-	const char *lines[6] = {
+	const char *generic[5] = {
 		v,
 		"PSP's system files. If the power is cut while it",
 		"works, the PSP may no longer start.",
 		"Follow its screens: it asks again before it",
 		"writes. Keep the memory stick in.",
-		"",
 	};
+	/* Infinity, as confirmed on a PSP Street with PRO 6.60: PRO Update first; Infinity's first run installs
+	 * it, the second run's Configuration page picks the CFW; then a full power cycle */
+	const char *infinity[5] = {
+		v,
+		"PSP's system files: don't cut the power.",
+		"Run PRO Update first. The first run installs",
+		"Infinity; start it again and pick PRO in its",
+		"Configuration, then turn the PSP off and on.",
+	};
+	const char *const *lines = staged_is_updater(it) ? infinity : generic;
 	float y = 64 + rise;
 	for (int i = 0; i < 5; i++, y += 20)
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), text_fit(FACE_S, lines[i], 368, fit, sizeof fit),
@@ -740,6 +751,45 @@ static void draw_confirm_panel(float a, float rise, unsigned acc) {
 	} else
 		hint(ICON_CROSS, 232, 230 + rise, "Start it", a);
 	hint(ICON_CIRCLE, 352, 230 + rise, "Cancel", a);
+}
+
+/* "start it from the PSP menu yourself": shown when the installer can't be chain-loaded from here */
+static void draw_howto_panel(float a, float rise) {
+	const StagedItem *it = confirm_item;
+	if (!it) return;
+	char v[200], fit[200];
+	const char *name = it->xmb_title[0] ? it->xmb_title : it->tool;
+	card(40, 20, 439, 251, 0xF2706B, a, rise);
+	snprintf(v, sizeof v, "Start %s from the PSP menu", name);
+	gfx_text(FACE_L, 56, baseline_top(FACE_L, 32 + rise), text_fit(FACE_L, v, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+	char l2[120];
+	const char *lines[6];
+	int n = 0;
+	if (staged_is_updater(it)) {
+		/* Infinity steps, as confirmed on hardware (PSP Street, PRO, 6.60) */
+		snprintf(l2, sizeof l2, "2. Game \xC2\xBB Memory Stick \xC2\xBB %s: installs it.", name);
+		lines[n++] = "1. Run PRO Update (your CFW's installer) first.";
+		lines[n++] = l2;
+		lines[n++] = "3. Start it again. In Configuration, pick PRO";
+		lines[n++] = "    with Cross.";
+		lines[n++] = "4. Turn the PSP fully off and on.";
+		lines[n++] = "It runs without Fast Recovery.";
+	} else {
+		snprintf(l2, sizeof l2, "Game \xC2\xBB Memory Stick \xC2\xBB %s", name);
+		lines[n++] = "The launcher can't start it from here. In the";
+		lines[n++] = "PSP menu open";
+		lines[n++] = l2;
+		lines[n++] = "and follow its screens.";
+	}
+	float y = 60 + rise;
+	for (int i = 0; i < n; i++, y += 18)
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), text_fit(FACE_S, lines[i], 372, fit, sizeof fit),
+		         col_alpha(i < 5 ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+	snprintf(v, sizeof v, "Charger in, battery at least %d %%.", it->min_battery);
+	gfx_text(FACE_S, 56, baseline_top(FACE_S, 172 + rise), v, col_alpha(C_WARN, a), ALIGN_LEFT);
+	if (howto_why[0])
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 194 + rise), text_fit(FACE_S, howto_why, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
+	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
 }
 
 static void draw_panel(void) {
@@ -811,6 +861,8 @@ static void draw_panel(void) {
 		draw_system_panel(a, rise, acc);
 	} else if (panel == P_CONFIRM) {
 		draw_confirm_panel(a, rise, acc);
+	} else if (panel == P_HOWTO) {
+		draw_howto_panel(a, rise);
 	} else if (panel == P_ERROR) {
 		card(40, 76, 439, 195, acc, a, rise);
 		gfx_text(FACE_L, 56, baseline_top(FACE_L, 88 + rise), text_fit(FACE_L, err_title, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
@@ -902,21 +954,39 @@ static void do_launch(void) {
 	show_error(g, "The player did not start", err);
 }
 
-/* Starts a CFW installer the PC app staged. The installer itself asks before it writes anything. */
+/* Starts a CFW installer the PC app staged. The installer itself asks before it writes anything.
+ * An updater-type EBOOT (Infinity in PSP/GAME/UPDATE) is refused as a game (XMB 80020148): it goes through
+ * SystemCtrl's sctrlKernelLoadExecVSHWithApitype with the memory-stick updater apitype, or not at all
+ * (then the user is told to start it from the Game menu). Other installers (CustomIPL) are homebrew. */
 static void start_installer(const StagedItem *it) {
 	char err[300];
-	logf_("installer %s %s %s: %s (battery %d, ac %d)", it->action, it->tool, it->version, it->eboot,
-	      dev.battery_percent, dev.ac_power);
+	int updater = staged_is_updater(it);
+	logf_("installer %s %s %s: %s (%s, battery %d, ac %d)", it->action, it->tool, it->version, it->eboot,
+	      updater ? "updater" : "homebrew", dev.battery_percent, dev.ac_power);
+	howto_why[0] = 0;
+	if (updater && !device_can_load_exec_apitype()) {
+		/* nothing to chain-load with: never fall back to a game-mode start (refused for updaters) */
+		logf_("installer: SystemCtrl sctrlKernelLoadExecVSHWithApitype missing, not chain-loading; showing Game menu steps");
+		snprintf(howto_why, sizeof howto_why, "(No updater start in this custom firmware.)");
+		open_panel(P_HOWTO, 0);
+		return;
+	}
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Starting the installer\xE2\x80\xA6", it->tool); gfx_end(); }
 	covers_shutdown();
-	const char *argv[1] = {it->eboot};
-	launch_eboot(own_dir, it->eboot, argv, 1, err, sizeof err);
+	if (updater) {
+		int r = 0;
+		logf_("installer: sctrlKernelLoadExecVSHWithApitype(0x%X, %s, key updater)", APITYPE_MS_UPDATER, it->eboot);
+		device_load_exec_apitype(APITYPE_MS_UPDATER, it->eboot, "updater", &r);
+		/* only here when it was refused */
+		logf_("installer: sctrlKernelLoadExecVSHWithApitype returned %08X; showing Game menu steps", (unsigned)r);
+		snprintf(howto_why, sizeof howto_why, "(The updater start failed: error %08X.)", (unsigned)r);
+	} else {
+		launch_eboot(own_dir, it->eboot, (const char *const[]){it->eboot}, 1, err, sizeof err);
+		logf_("installer failed: %s", err);
+		snprintf(howto_why, sizeof howto_why, "(It did not start from the launcher.)");
+	}
 	covers_init(&lib, lib_dir);
-	snprintf(err_title, sizeof err_title, "Can't start %s", it->tool);
-	snprintf(err_what, sizeof err_what, "Start it from the Game menu instead");
-	snprintf(err_path, sizeof err_path, "%s", it->xmb_title[0] ? it->xmb_title : it->eboot);
-	logf_("installer failed: %s", err);
-	open_panel(P_ERROR, 0);
+	open_panel(P_HOWTO, 0);
 }
 
 /* ---------------------------------------------------------------- input */
@@ -983,6 +1053,10 @@ static void handle_input(const Input *in) {
 				refresh_device();
 				if (battery_ok(confirm_item)) start_installer(confirm_item);
 			}
+			return;
+		}
+		if (panel == P_HOWTO) {
+			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) open_panel(P_SYSTEM, 0);
 			return;
 		}
 		int rows = panel == P_DETAILS ? SORT_COUNT : SETTINGS_ROWS;
