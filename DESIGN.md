@@ -79,6 +79,20 @@ argv[2] = the EBOOT to start when the game quits (the launcher); missing/"none" 
 Quitting (in-game quit, title "Exit", HOME → Yes, game end) chain-loads argv[2] instead of
 returning to the XMB. Without argv[1] each player keeps its old standalone behaviour.
 
+Every exit path of a player (quit, error screen, HOME, exit()/abort(), out of memory) goes through one
+leave helper. When it returns to the launcher it passes `argv[0] = the launcher EBOOT, argv[1] =
+"tuprp-return=<quit|error|home|oom>"`. After a `home` return the launcher ignores exit callbacks for
+15 s (10 s after an untagged return from a recently launched game, e.g. a RetroArch core): on hardware
+the system's HOME quit request otherwise also reaches the freshly started launcher 3-6 s later and
+drops it to the XMB. Each ignored request is logged in launcher.log.
+
+Every player also writes `lastrun.log` in the game's folder (format: rpg-pocket `core/runlog.py`):
+header, memory, milestones, stats every 30 s, every error, `exit=<reason>` and `leave=` last; a file
+without `exit=` means a crash or power-off.
+
+Player EBOOTs carry MEMSIZE=1 (`tools/repack.sh`): with PSP_HEAP_SIZE_KB(-n) their heap grows to
+about 51 MB on a PSP-2000/3000/Street; a PSP-1000 ignores the flag (about 19-22 MB).
+
 Chain-load = `kernel_functions.prx` (RetroArch's, loaded into the kernel partition) →
 `exitspawn_kernel(eboot, argsize, argp)` = `sceKernelLoadExecVSHMs2` with key "game"; argp is the
 NUL-separated argv. A player looks for the prx next to its own EBOOT, then in the folder of the
