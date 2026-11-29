@@ -122,6 +122,7 @@ static const StagedItem *confirm_item;
 static char howto_why[96];   /* P_HOWTO: why the launcher did not start the installer itself */
 static int panel, panel_closing, panel_row;
 static unsigned panel_t0;
+static unsigned power_t0;   /* last device_poll_power */
 static char err_title[160], err_what[80], err_path[300];
 
 static int starting;
@@ -679,8 +680,8 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 	         how[0] ? "  \xC2\xB7  " : "", how);
 	sys_line(y += 22, "Permanent", v, perm == PERM_YES ? C_OK : C_TEXT2, a);
 	if (dev.battery_percent >= 0)
-		snprintf(v, sizeof v, "%d %%%s", dev.battery_percent, dev.ac_power ? "  \xC2\xB7  charger connected" : "  \xC2\xB7  on battery");
-	else snprintf(v, sizeof v, "%s", dev.ac_power ? "No battery  \xC2\xB7  charger connected" : "Unknown");
+		snprintf(v, sizeof v, "%d %%%s", dev.battery_percent, DEVICE_CHARGER(&dev) ? "  \xC2\xB7  charger connected" : "  \xC2\xB7  on battery");
+	else snprintf(v, sizeof v, "%s", DEVICE_CHARGER(&dev) ? "No battery  \xC2\xB7  charger connected" : "Unknown");
 	sys_line(y += 22, "Battery", v, C_TEXT2, a);
 	if (dev.ms_total_mb > 0) snprintf(v, sizeof v, "%.1f GB free of %.1f GB", dev.ms_free_mb / 1024, dev.ms_total_mb / 1024);
 	else snprintf(v, sizeof v, "unknown");
@@ -706,8 +707,9 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
 }
 
+/* installers need the charger AND at least min_battery % (both, as the tools ask) */
 static int battery_ok(const StagedItem *it) {
-	return dev.ac_power && dev.battery_percent >= it->min_battery;
+	return DEVICE_CHARGER(&dev) && dev.battery_percent >= it->min_battery;
 }
 
 static void draw_confirm_panel(float a, float rise, unsigned acc) {
@@ -741,12 +743,19 @@ static void draw_confirm_panel(float a, float rise, unsigned acc) {
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), text_fit(FACE_S, lines[i], 368, fit, sizeof fit),
 		         col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
 	y += 8;
+	/* live values (polled every 0.5 s while this screen is open), each condition in its own colour */
 	int ok = battery_ok(it);
-	if (dev.battery_percent >= 0) snprintf(v, sizeof v, "Battery %d %%  \xC2\xB7  %s", dev.battery_percent, dev.ac_power ? "charger connected" : "charger NOT connected");
-	else snprintf(v, sizeof v, "Battery unknown  \xC2\xB7  %s", dev.ac_power ? "charger connected" : "charger NOT connected");
-	gfx_text(FACE_M, 56, baseline_top(FACE_M, y), v, col_alpha(ok ? C_OK : C_WARN, a), ALIGN_LEFT);
+	int chg = DEVICE_CHARGER(&dev), lvl = dev.battery_percent >= it->min_battery;
+	if (dev.battery_percent >= 0) snprintf(v, sizeof v, "Battery %d %%", dev.battery_percent);
+	else snprintf(v, sizeof v, "Battery unknown");
+	gfx_text(FACE_M, 56, baseline_top(FACE_M, y), v, col_alpha(lvl ? C_OK : C_WARN, a), ALIGN_LEFT);
+	gfx_text(FACE_M, 196, baseline_top(FACE_M, y), chg ? "Charger: connected" : "Charger: not connected",
+	         col_alpha(chg ? C_OK : C_WARN, a), ALIGN_LEFT);
 	if (!ok) {
-		snprintf(v, sizeof v, "Connect the charger and charge to at least %d %% first.", it->min_battery);
+		if (!chg && !lvl) snprintf(v, sizeof v, "Plug in the charger and charge to at least %d %%.", it->min_battery);
+		else if (!chg) snprintf(v, sizeof v, "Plug in the charger (the battery level is fine).");
+		else if (dev.battery_percent < 0) snprintf(v, sizeof v, "The battery level can't be read.");
+		else snprintf(v, sizeof v, "Charge to at least %d %% (the charger is in).", it->min_battery);
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 24), text_fit(FACE_S, v, 368, fit, sizeof fit), col_alpha(C_WARN, a), ALIGN_LEFT);
 	} else
 		hint(ICON_CROSS, 232, 230 + rise, "Start it", a);
@@ -961,8 +970,8 @@ static void do_launch(void) {
 static void start_installer(const StagedItem *it) {
 	char err[300];
 	int updater = staged_is_updater(it);
-	logf_("installer %s %s %s: %s (%s, battery %d, ac %d)", it->action, it->tool, it->version, it->eboot,
-	      updater ? "updater" : "homebrew", dev.battery_percent, dev.ac_power);
+	logf_("installer %s %s %s: %s (%s, battery %d, ac %d, charging %d)", it->action, it->tool, it->version, it->eboot,
+	      updater ? "updater" : "homebrew", dev.battery_percent, dev.ac_power, dev.battery_charging);
 	howto_why[0] = 0;
 	if (updater && !device_can_load_exec_apitype()) {
 		/* nothing to chain-load with: never fall back to a game-mode start (refused for updaters) */
@@ -1166,6 +1175,15 @@ int main(int argc, char *argv[]) {
 		Input in;
 		read_input(&in);
 		handle_input(&in);
+		/* System / confirm screens: battery and charger live, not as they were when the screen opened */
+		if ((panel == P_SYSTEM || panel == P_CONFIRM) && now_ms - power_t0 >= 500) {
+			int was = confirm_item ? battery_ok(confirm_item) : 0;
+			device_poll_power(&dev);
+			power_t0 = now_ms;
+			if (panel == P_CONFIRM && confirm_item && battery_ok(confirm_item) != was)
+				logf_("power: battery %d, ac %d, charging %d -> %s", dev.battery_percent, dev.ac_power,
+				      dev.battery_charging, was ? "not ready" : "ready");
+		}
 		if (panel && panel_closing && now_ms - panel_t0 >= 120) panel = panel_closing = 0;
 
 		/* covers: selected first, then outwards to +-3 */

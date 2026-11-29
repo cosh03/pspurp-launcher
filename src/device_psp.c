@@ -143,11 +143,7 @@ void device_collect(DeviceInfo *d, const char *writer, long heap_kb) {
 	d->user_free_kb = (long)(sceKernelTotalFreeMemSize() / 1024);
 	d->user_max_kb = (long)(sceKernelMaxFreeMemSize() / 1024);
 
-	d->battery_present = scePowerIsBatteryExist() > 0;
-	d->battery_percent = d->battery_present ? scePowerGetBatteryLifePercent() : -1;
-	if (d->battery_percent < 0 || d->battery_percent > 100) d->battery_percent = -1;
-	d->battery_charging = d->battery_present ? scePowerIsBatteryCharging() > 0 : 0;
-	d->ac_power = scePowerIsPowerOnline() > 0;
+	device_poll_power(d);
 
 	struct { unsigned max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } info;
 	void *p = &info;
@@ -194,4 +190,12 @@ int device_load_exec_apitype(int apitype, const char *file, const char *key, int
 	p.key = key;
 	*result = dev_sctrlKernelLoadExecVSHWithApitype(apitype, path, &p);
 	return 1;
+}
+
+void device_poll_power(DeviceInfo *d) {
+	d->battery_present = scePowerIsBatteryExist() > 0;
+	d->battery_percent = d->battery_present ? scePowerGetBatteryLifePercent() : -1;
+	if (d->battery_percent < 0 || d->battery_percent > 100) d->battery_percent = -1;
+	d->battery_charging = d->battery_present ? scePowerIsBatteryCharging() > 0 : 0;
+	d->ac_power = scePowerIsPowerOnline() > 0;
 }

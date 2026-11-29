@@ -78,6 +78,10 @@ int staged_is_updater(const StagedItem *it);
 /* PSP side (device_psp.c) */
 void device_collect(DeviceInfo *d, const char *writer, long heap_kb);
 int device_write(const DeviceInfo *d, const char *path);
+/* re-reads only battery percent / charging / AC (cheap; polled while the installer screens are open) */
+void device_poll_power(DeviceInfo *d);
+/* charger plugged in: AC online OR charging (IsPowerOnline lags on some models) */
+#define DEVICE_CHARGER(d) ((d)->ac_power || (d)->battery_charging)
 /* sctrlKernelLoadExecVSHWithApitype(apitype, file, {argp = file, key}) through SystemCtrlForUser
  * (PRO and ARK export it, NID 0x2D10FB28). Returns 1 and the call's result in *result when the export
  * is linked (only returns at all on failure), 0 when it is missing (nothing was called). */
