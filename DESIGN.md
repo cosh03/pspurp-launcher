@@ -76,15 +76,19 @@ argv[1] = the game: a folder (RPG Maker, Bitsy, LÖVE) or a file (ROM, PICO-8 ca
 argv[2] = the EBOOT to start when the game quits (the launcher); missing/"none" = XMB
 ```
 
-Quitting (in-game quit, title "Exit", HOME → Yes, game end) chain-loads argv[2] instead of
-returning to the XMB. Without argv[1] each player keeps its old standalone behaviour.
+Quitting in-game (the game's own quit, title "Exit", game end, L+R+Start, error screens, out of memory)
+chain-loads argv[2] instead of returning to the XMB. Without argv[1] each player keeps its old
+standalone behaviour.
 
-Every exit path of a player (quit, error screen, HOME, exit()/abort(), out of memory) goes through one
+HOME → "Quit game? Yes" behaves like in every PSP game: the player's exit callback writes
+`exit=home` + `leave=xmb` to lastrun.log and calls sceKernelExitGame (to the XMB). It never
+chain-loads the launcher: on hardware the system stays in its "exiting" state after a HOME quit, so
+a chain-loaded launcher would get the leftover request and, if it ignored it, hang on "Please wait"
+at the next HOME. The launcher honours every exit callback.
+
+Every other exit path of a player (quit, error screen, exit()/abort(), out of memory) goes through one
 leave helper. When it returns to the launcher it passes `argv[0] = the launcher EBOOT, argv[1] =
-"tuprp-return=<quit|error|home|oom>"`. After a `home` return the launcher ignores exit callbacks for
-15 s (10 s after an untagged return from a recently launched game, e.g. a RetroArch core): on hardware
-the system's HOME quit request otherwise also reaches the freshly started launcher 3-6 s later and
-drops it to the XMB. Each ignored request is logged in launcher.log.
+"tuprp-return=<quit|error|oom>"` (logged in launcher.log).
 
 Every player also writes `lastrun.log` in the game's folder (format: rpg-pocket `core/runlog.py`):
 header, memory, milestones, stats every 30 s, every error, `exit=<reason>` and `leave=` last; a file

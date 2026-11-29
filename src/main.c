@@ -153,15 +153,9 @@ static void logf_(const char *fmt, ...) {
 static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 1000); }
 
 /* ---------------------------------------------------------------- HOME */
-/* A game left with HOME -> "Quit game? Yes" and chain-loaded us: on hardware the system's quit request then also
- * reaches the launcher a few seconds after it starts (launcher.log: "boot" then "exit (HOME)" 3-6 s later) and
- * would drop to the XMB. So for a while after such a return the exit callback is ignored (logged). Players pass
- * argv[1] = "tuprp-return=<reason>"; RetroArch cores pass nothing, so a recent launch counts too. */
-static volatile unsigned ignore_exit_until_ms;
-static volatile int exit_ignored;
-static unsigned ms_now(void);
+/* HOME -> "Quit game? Yes" always leaves to the XMB, like any PSP game: the players do the same (they write
+ * lastrun.log and call sceKernelExitGame, they never chain-load us on HOME), so every exit request is honoured. */
 static int exit_callback(int a, int b, void *c) {
-	if (ms_now() < ignore_exit_until_ms) { exit_ignored++; return 0; }
 	exit_requested = 1;
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
 	sceKernelExitGame();
@@ -1142,20 +1136,12 @@ int main(int argc, char *argv[]) {
 		if (n > 32 * 1024) remove(log_path);
 	}
 	const char *ret_tag = argc > 1 && argv[1] && !strncmp(argv[1], "tuprp-return=", 13) ? argv[1] + 13 : NULL;
-	if (ret_tag && !strcmp(ret_tag, "home")) ignore_exit_until_ms = ms_now() + 15000;
 	logf_("boot %s argv0=%s argc=%d%s%s", TUPRP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
 	load_library();
 	logf_("library %d (0 ok, -1 missing, -2 bad, -3 no memory): %d games, last=%s", lib_status, lib.count, st.last);
-	if (!ret_tag) {   /* back from a RetroArch core (no tag) shortly after a launch: same guard, 10 s */
-		for (int i = 0; i < lib.count; i++)
-			if (!strcmp(lib.games[i].id, st.last) && lib.games[i].played && time(NULL) - (time_t)lib.games[i].played < 12 * 3600) {
-				if (!ignore_exit_until_ms) ignore_exit_until_ms = ms_now() + 10000;
-				break;
-			}
-	}
 	covers_init(&lib, lib_dir);
 	refresh_device();
 
@@ -1164,13 +1150,8 @@ int main(int argc, char *argv[]) {
 	gfx_init();
 	boot_t0 = ms_now();
 
-	int ignored_logged = 0;
 	while (!exit_requested) {
 		now_ms = ms_now();
-		if (exit_ignored != ignored_logged) {
-			ignored_logged = exit_ignored;
-			logf_("exit request ignored (%d), left over from the game's HOME quit", ignored_logged);
-		}
 		covers_frame();
 		Input in;
 		read_input(&in);
