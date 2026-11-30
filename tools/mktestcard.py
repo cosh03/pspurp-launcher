@@ -77,7 +77,7 @@ if T.exists():
     for sub in ('games', 'players', 'library'):
         shutil.rmtree(T / sub, ignore_errors=True)
 T.mkdir(parents=True, exist_ok=True)
-link(H / 'tuprp-launcher/EBOOT.PBP', T / 'EBOOT.PBP')
+link(H / 'pspurp-launcher/EBOOT.PBP', T / 'EBOOT.PBP')
 link(MS / 'PSPURP-PICO8/kernel_functions.prx', T / 'kernel_functions.prx')
 for sysd, (eb, extra) in PLAYERS.items():
     if Path(eb).exists():
