@@ -1,8 +1,7 @@
 # PSPURP launcher — design brief
 
 One XMB icon ("PSPURP") opens a native home screen with game covers. Every system's game starts
-from it, and quitting a game comes back to it on the same game. PSPURP = PSP Ultimate Revival Project
-(formerly TUPRP; the source folder keeps its old name `tuprp-launcher`, other tools reference it).
+from it, and quitting a game comes back to it on the same game. PSPURP = PSP Ultimate Revival Project.
 
 ## 1. Card layout (written by the PC app)
 
@@ -91,10 +90,9 @@ at the next HOME. The launcher honours every exit callback.
 
 Every other exit path of a player (quit, error screen, exit()/abort(), out of memory) goes through one
 leave helper. When it returns to the launcher it passes `argv[0] = the launcher EBOOT, argv[1] =
-"pspurp-return=<quit|error|oom>"` (the launcher also accepts the pre-rename tag
-"tuprp-return=", still sent by the LÖVE player) (logged in launcher.log).
+"pspurp-return=<quit|error|oom>"` (logged in launcher.log).
 
-Every player also writes `lastrun.log` in the game's folder (format: rpg-pocket `core/runlog.py`):
+Every player also writes `lastrun.log` in the game's folder (format: the PSPURP app's `pspurp/core/runlog.py`):
 header, memory, milestones, stats every 30 s, every error, `exit=<reason>` and `leave=` last; a file
 without `exit=` means a crash or power-off.
 

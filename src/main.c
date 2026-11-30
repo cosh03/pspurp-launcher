@@ -1136,11 +1136,10 @@ int main(int argc, char *argv[]) {
 		if (f) { fseek(f, 0, SEEK_END); n = ftell(f); fclose(f); }
 		if (n > 32 * 1024) remove(log_path);
 	}
-	/* players pass "pspurp-return=<reason>"; "tuprp-return=" is the pre-rename tag (LÖVE player still sends it) */
+	/* players pass "pspurp-return=<reason>" */
 	const char *ret_tag = NULL;
 	if (argc > 1 && argv[1]) {
 		if (!strncmp(argv[1], "pspurp-return=", 14)) ret_tag = argv[1] + 14;
-		else if (!strncmp(argv[1], "tuprp-return=", 13)) ret_tag = argv[1] + 13;
 	}
 	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
 	state_defaults(&st);

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds a PPSSPP test memory stick for the launcher (run on moonfall; Pillow + pspdev unpack-pbp).
 
-Usage: mktestcard.py <ms root>   (e.g. ~/psp-easyrpg/ms-tuprp; makes <root>/PSP/GAME/PSPURP + RetroArch)
+Usage: mktestcard.py <ms root>   (e.g. ~/psp-easyrpg/ms-pspurp; makes <root>/PSP/GAME/PSPURP + RetroArch)
 Players/games come from ~/psp-easyrpg (see SRC below); a missing player still lists its game so the
 "Player missing" error can be tested. Big files are hard links (cp -al), never copies."""
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -16,12 +16,12 @@ T = G / 'PSPURP'
 M0 = 'ms0:/PSP/GAME/PSPURP'
 
 PLAYERS = {  # system dir -> (EBOOT, extra files/dirs to link next to it)
-    'easyrpg': (os.environ.get('ERPG_EBOOT', str(H / 'player-tuprp-EBOOT.PBP')), []),
+    'easyrpg': (os.environ.get('ERPG_EBOOT', str(H / 'player-pspurp-EBOOT.PBP')), []),
     'pico8': (str(H / 'fake08/platform/psp/EBOOT.PBP'), []),
     'bitsy': (str(H / 'bitsy-psp/EBOOT.PBP'), []),
-    'love': (str(H / 'love-tuprp/EBOOT.PBP'), [str(p) for p in (H / 'love-tuprp').iterdir()
+    'love': (str(H / 'love-pspurp/EBOOT.PBP'), [str(p) for p in (H / 'love-pspurp').iterdir()
                                                  if p.name not in ('EBOOT.PBP', 'chaintest-EBOOT.PBP')]
-             if (H / 'love-tuprp').exists() else []),
+             if (H / 'love-pspurp').exists() else []),
 }
 
 
@@ -78,7 +78,7 @@ if T.exists():
         shutil.rmtree(T / sub, ignore_errors=True)
 T.mkdir(parents=True, exist_ok=True)
 link(H / 'tuprp-launcher/EBOOT.PBP', T / 'EBOOT.PBP')
-link(MS / 'TUPRP-PICO8/kernel_functions.prx', T / 'kernel_functions.prx')
+link(MS / 'PSPURP-PICO8/kernel_functions.prx', T / 'kernel_functions.prx')
 for sysd, (eb, extra) in PLAYERS.items():
     if Path(eb).exists():
         link(eb, T / 'players' / sysd / 'EBOOT.PBP')
@@ -88,7 +88,7 @@ for sysd, (eb, extra) in PLAYERS.items():
 # RetroArch (GBA)
 if not (G / 'RetroArch').exists():
     link(MS / 'RetroArch', G / 'RetroArch')
-    link(MS / 'TUPRP-PICO8/kernel_functions.prx', G / 'RetroArch/kernel_functions.prx')
+    link(MS / 'PSPURP-PICO8/kernel_functions.prx', G / 'RetroArch/kernel_functions.prx')
 
 # 1 RPG Maker: The Master's Reliquary
 link(MS / 'Reliquary', T / 'games/reliquary')
@@ -103,8 +103,8 @@ add('goodboy-galaxy', 'Goodboy Galaxy (demo)', 'gba', 'ms0:/PSP/GAME/RetroArch/c
     cover_img=pic_from_eboot(H / 'hwtest-retro/PSP/GAME/GoodboyGalaxy/EBOOT.PBP') if (H / 'hwtest-retro').exists() else None,
     saves='ms0:/PSP/RETROARCH/SAVEFILES/goodboy.srm', info='gpSP · 13 MB')
 # 3 PICO-8: Dank Tomb
-cart = next((p for p in (MS / 'TUPRP-PICO8/roms').glob('*dank*')), None) if (MS / 'TUPRP-PICO8/roms').exists() else None
-cart = cart or next(iter((MS / 'TUPRP-PICO8/roms').glob('*.png')), None)
+cart = next((p for p in (MS / 'PSPURP-PICO8/roms').glob('*dank*')), None) if (MS / 'PSPURP-PICO8/roms').exists() else None
+cart = cart or next(iter((MS / 'PSPURP-PICO8/roms').glob('*.png')), None)
 if cart:
     link(cart, T / f'games/dank-tomb/{cart.name}')
 add('dank-tomb', 'Dank Tomb', 'pico8', f'{M0}/players/pico8/EBOOT.PBP', [f'{M0}/games/dank-tomb/{cart.name if cart else "cart.p8.png"}'],
