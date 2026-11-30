@@ -16,6 +16,8 @@ PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP   + config.ini        RPG Maker 2000/2
 PSP/GAME/PSPURP/players/pico8/EBOOT.PBP     + cdata/ psp.ini    PICO-8 (FAKE-08)
 PSP/GAME/PSPURP/players/bitsy/EBOOT.PBP                         Bitsy
 PSP/GAME/PSPURP/players/love/EBOOT.PBP      + shared wrapper    LÖVE (LOVE-WrapLua native)
+PSP/GAME/PSPURP/players/tic80/EBOOT.PBP                         TIC-80 (Lua carts)
+PSP/GAME/PSPURP/players/ags/EBOOT.PBP                           Adventure Game Studio (argv[1] = game folder)
 PSP/GAME/PSPURP/games/<id>/…           one folder per game (the game's files, saves where the
                                       player keeps them)
 PSP/GAME/RetroArch/                   RetroArch 1.21.0 + our patched cores (GBA/GB/GBC/NES);

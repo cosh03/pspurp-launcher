@@ -65,6 +65,16 @@ int main(void) {
 	n = library_view(&lib, -1, SORT_RECENT, idx);
 	assert(idx[0] == 2 && idx[1] == 0 && idx[2] == 1);
 
+	/* AGS games: own system and filter label */
+	assert(system_of("ags") == SYS_AGS && !strcmp(system_label(SYS_AGS), "AGS"));
+	{
+		const char *ja = "{\"games\":[{\"id\":\"jammer\",\"title\":\"Jammer\",\"system\":\"ags\",\"launch\":{\"eboot\":\"ms0:/PSP/GAME/PSPURP/players/ags/EBOOT.PBP\",\"args\":[\"ms0:/PSP/GAME/PSPURP/games/jammer\"]}}]}";
+		Library a;
+		assert(library_parse(&a, ja, (int)strlen(ja)) == LIB_OK && a.count == 1 && a.games[0].sys == SYS_AGS);
+		assert(a.games[0].nargs == 1 && library_view(&a, SYS_AGS, SORT_TITLE, idx) == 1);
+		library_free(&a);
+	}
+
 	/* bad input never crashes */
 	const char *bad[] = {"", "{", "[1,2", "{\"games\": 5}", "{\"games\": [", "}}}", "{\"games\":[{\"id\":\"x\"", "\"str"};
 	for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) {

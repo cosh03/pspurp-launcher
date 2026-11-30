@@ -9,8 +9,9 @@
 static const struct { const char *name; int sys; } SYSTEMS[] = {
 	{"rpgmaker", SYS_RPGMAKER}, {"gba", SYS_GBA}, {"gb", SYS_GBGBC}, {"gbc", SYS_GBGBC},
 	{"nes", SYS_NES}, {"pico8", SYS_PICO8}, {"bitsy", SYS_BITSY}, {"love", SYS_LOVE}, {"tic80", SYS_TIC80},
+	{"ags", SYS_AGS},
 };
-static const char *LABELS[SYS_COUNT] = {"RPG Maker", "GBA", "GB / GBC", "NES", "PICO-8", "Bitsy", "L\xC3\x96VE", "TIC-80", "Other"};
+static const char *LABELS[SYS_COUNT] = {"RPG Maker", "GBA", "GB / GBC", "NES", "PICO-8", "Bitsy", "L\xC3\x96VE", "TIC-80", "AGS", "Other"};
 
 int system_of(const char *name) {
 	for (unsigned i = 0; i < sizeof SYSTEMS / sizeof SYSTEMS[0]; i++)
