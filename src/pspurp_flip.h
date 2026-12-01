@@ -1,6 +1,6 @@
 /* PSPURP frame flip: mailbox-style triple buffering latched at vblank. MIT.
  * Canonical copy: pspurp-launcher/src/pspurp_flip.{c,h}. Copies: bitsy-psp/psp, tic80-psp/psp,
- * ags-psp Engine/platform/psp (fake08-psp: to be ported). Keep them identical.
+ * ags-psp Engine/platform/psp fake08-psp platform/psp/source. Keep them identical.
  *
  * Why: pspsdk's sceGuSwapBuffers flips at once (PSP_DISPLAY_SETBUF_NEXTHSYNC) unless the caller waits for
  * the vblank right before it, so a late frame tears; waiting instead blocks the game thread.
