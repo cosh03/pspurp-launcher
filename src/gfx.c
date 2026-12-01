@@ -3,10 +3,12 @@
  *  - the display list lives in UNCACHED memory (0x40000000 mirror), so the GE never reads stale
  *    commands or vertices that are still in the CPU data cache;
  *  - every texture the CPU writes is written back from the data cache before the GE reads it;
- *  - the flip waits for vblank (no tearing, no flip queued behind a slow frame). */
+ *  - three screen buffers, each flip latched for the next vblank (pspurp_flip.c): no tearing, and a slow
+ *    frame never waits for the display; gfx_end paces fast frames to one per vblank. */
 #include <math.h>
 #include "gfx.h"
 #include "font_data.h"
+#include "pspurp_flip.h"
 #include <pspkernel.h>
 #include <pspdisplay.h>
 #include <pspgu.h>
@@ -14,6 +16,10 @@
 #include <string.h>
 
 #define BUF_W 512
+/* VRAM: three 512x272 RGBA8888 screen buffers (0x000000-0x198000); textures and the font atlas live in RAM */
+#define FB_BYTES (BUF_W * SCR_H * 4)
+static PspurpFlip flip;
+static void *draw_buf;
 
 static unsigned int __attribute__((aligned(64))) list_mem[64 * 1024];
 static unsigned int *list; /* uncached view of list_mem */
@@ -54,12 +60,16 @@ void gfx_init(void) {
 	sceGuSync(0, 0);
 	sceDisplayWaitVblankStart();
 	sceGuDisplay(GU_TRUE);
+	void *bufs[3] = { (void *)0x04000000, (void *)(0x04000000 + FB_BYTES), (void *)(0x04000000 + 2 * FB_BYTES) };
+	pspurp_flip_init(&flip, 3, bufs, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888); /* shows the cleared buffer 0 */
 }
 
 void gfx_term(void) { sceGuTerm(); }
 
 void gfx_begin(uint32_t clear) {
+	draw_buf = pspurp_flip_next_draw(&flip);
 	sceGuStart(GU_DIRECT, list);
+	sceGuDrawBufferList(GU_PSM_8888, pspurp_flip_vram_off(draw_buf), BUF_W);
 	sceGuClearColor(clear);
 	sceGuClear(GU_COLOR_BUFFER_BIT);
 	bound = TEX_NONE;
@@ -71,8 +81,8 @@ void gfx_begin(uint32_t clear) {
 void gfx_end(void) {
 	sceGuFinish();
 	sceGuSync(0, 0);
-	sceDisplayWaitVblankStart();
-	sceGuSwapBuffers();
+	pspurp_flip_present(&flip, draw_buf);
+	pspurp_flip_pace(&flip);   /* the menu's frame clock: at most one frame per vblank, a slow one never waits */
 }
 
 static void untextured(void) {

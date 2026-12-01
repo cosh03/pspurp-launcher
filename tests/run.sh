@@ -6,3 +6,5 @@ gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -o tests/test_l
 ./tests/test_library
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -o tests/test_device tests/test_device.c src/device_info.c src/json.c
 ./tests/test_device
+gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -DPSPURP_FLIP_HOST -o tests/test_flip tests/test_flip.c src/pspurp_flip.c
+./tests/test_flip

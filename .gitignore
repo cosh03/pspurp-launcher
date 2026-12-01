@@ -6,3 +6,4 @@
 .chk/
 out/
 tests/test_library
+tests/test_flip
