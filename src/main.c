@@ -1343,7 +1343,28 @@ static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t;
 static int usb_host_seen, usb_lost, usb_last_st = -1, usb_auto_cable = -1;
 static char usb_why[64];
 
+/* Connect to PC is paused for everyone until the FAT-cache fix (ms0: unassigned around the export) is verified on
+ * hardware: only a card whose dev.txt has "usb_storage=1" may use it (tests). Everyone else is sent to the XMB. */
+static int usb_allowed(void) {
+	char p[320], line[120];
+	snprintf(p, sizeof p, "%s/dev.txt", own_dir);
+	FILE *f = fopen(p, "r");
+	if (!f) return 0;
+	int ok = 0;
+	while (fgets(line, sizeof line, f)) ok |= !strncmp(line, "usb_storage=1", 13);
+	fclose(f);
+	return ok;
+}
+
+static void usb_paused_panel(void) {
+	snprintf(err_title, sizeof err_title, "Connect to PC is off for now");
+	snprintf(err_what, sizeof err_what, "It is being fixed. Use the XMB to sync:");
+	snprintf(err_path, sizeof err_path, "Settings \xE2\x80\xBA USB Connection on the XMB.");
+	open_panel(P_ERROR, 0);
+}
+
 static void usb_auto_arm(void) {
+	if (!usb_allowed()) return;
 	/* starts the drivers (not the storage device) so the cable state can be read; a cable already in
 	 * when this runs does not count: only plugging it in does */
 	if (usb_prepare() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
@@ -1352,6 +1373,7 @@ static void usb_auto_arm(void) {
 
 static void usb_enter(const char *why) {
 	if (usb_mode) return;
+	if (!usb_allowed()) { logf_("usb: connect (%s) refused: paused (no usb_storage=1 in dev.txt)", why); usb_paused_panel(); return; }
 	logf_("usb: connect (%s), state %03X", why, usb_state());
 	if (lib.count) state_save(&st, &lib, state_path);
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
@@ -1397,6 +1419,15 @@ static void usb_leave(const char *why) {
 	usb_disconnect();
 	logf_("usb: off (%s) after %u s, state %03X [%s]%s%s", why, (now_ms - usb_t0) / 1000, usb_state(), usb_trace(),
 	      usb_error()[0] ? ", " : "", usb_error());
+	if (usb_ms_lost()) {
+		/* ms0: did not come back: touching it now could write through a stale view. Stay off it for good. */
+		for (;;) {
+			gfx_begin(HEX(BG_BOTTOM, 255));
+			draw_message("Memory Stick not available", "Turn the PSP off and on again (hold POWER up).");
+			gfx_end();
+			if (exit_requested) sceKernelExitGame();
+		}
+	}
 	usb_mode = 0;
 	if (usb_loglen) {   /* the lines kept while connected */
 		FILE *f = fopen(log_path, "a");

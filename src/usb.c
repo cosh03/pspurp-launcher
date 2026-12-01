@@ -21,7 +21,7 @@
 #define PID_HOSTFS 0x1C9   /* PSPLink's usbhostfs */
 void usb_disconnect_restore(void);
 
-static int prepared, mods_loaded, stor_started, active, swapped, ms_unassigned;
+static int prepared, mods_loaded, stor_started, active, swapped, ms_unassigned, ms_lost;
 static SceUID evf = -1;
 static char err[96], trace[160];
 
@@ -30,12 +30,43 @@ static char err[96], trace[160];
 
 const char *usb_error(void) { return err; }
 const char *usb_trace(void) { return trace; }
-int usb_prepared(void) { return prepared; }
-
 static void tr(const char *step, int r) {
 	int n = (int)strlen(trace);
 	if (n < (int)sizeof trace - 24) snprintf(trace + n, sizeof trace - n, "%s%s %X", n ? ", " : "", step, (unsigned)r);
 }
+
+int usb_prepared(void) { return prepared; }
+int usb_ms_lost(void) { return ms_lost; }
+
+/* The PSP's FAT driver must not keep its FAT / free-cluster cache across the PC's writes, or its next write
+ * reuses clusters the PC just filled (fsck: "free cluster ... cluster chain length is 0"). So ms0: is
+ * synced and unassigned (fatms unmounts, cache dropped) BEFORE the stick is exported, and assigned again
+ * (fresh mount, FAT re-read) only after the export ended. No unassign = no USB storage. */
+static int ms_release(void) {
+	tr("ms sync", sceIoSync("ms0:", 0));
+	int r = -1;
+	for (int i = 0; i < 10 && r < 0; i++) {
+		r = sceIoUnassign("ms0:");
+		if (r < 0) sceKernelDelayThread(100000);
+	}
+	tr("ms unassign", r);
+	if (r < 0) { snprintf(err, sizeof err, "Memory Stick busy (unassign %08X)", (unsigned)r); return r; }
+	ms_unassigned = 1;
+	return 0;
+}
+static int ms_reclaim(void) {
+	if (!ms_unassigned) return 0;
+	int r = -1;
+	for (int i = 0; i < 30 && r < 0; i++) {   /* the stick can take a moment to come back */
+		r = sceIoAssign("ms0:", "msstor0p1:", "fatms0:", IOASSIGN_RDWR, NULL, 0);
+		if (r < 0) sceKernelDelayThread(100000);
+	}
+	tr("ms assign", r);
+	if (r < 0) { snprintf(err, sizeof err, "ms0 assign: %08X", (unsigned)r); ms_lost = 1; return r; }
+	ms_unassigned = 0;
+	return 0;
+}
+
 
 static int load_mods(void) {
 	static const char *MODS[] = {"flash0:/kd/chkreg.prx", "flash0:/kd/npdrm.prx", "flash0:/kd/semawm.prx",
@@ -91,6 +122,7 @@ int usb_connect(void) {
 	int r = usb_prepare();
 	if (r < 0) return r;
 	if (active) return 0;
+	if ((r = ms_release()) < 0) return r;   /* before any USB change: a refusal leaves everything as it was */
 	swapped = 0;
 	if (!stor_started && hostfs_running()) {
 		/* developer mode: PSPLink's link off (deactivate, its driver, the bus), storage on; reversed later */
@@ -100,15 +132,13 @@ int usb_connect(void) {
 		tr("bus stop", sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, 0));
 		swapped = 1;
 	}
-	if ((r = start_stor()) < 0) { if (swapped) usb_disconnect_restore(); return r; }
-	ms_unassigned = sceIoUnassign("ms0:") >= 0;
+	if ((r = start_stor()) < 0) { if (swapped) usb_disconnect_restore(); ms_reclaim(); return r; }
 	r = sceUsbActivate(PID_STOR);
 	tr("stor act", r);
 	if (r < 0) {
 		snprintf(err, sizeof err, "activate: %08X", (unsigned)r);
-		if (ms_unassigned) sceIoAssign("ms0:", "msstor0p1:", "fatms0:", IOASSIGN_RDWR, NULL, 0);
-		ms_unassigned = 0;
 		if (swapped) usb_disconnect_restore();
+		ms_reclaim();
 		return r;
 	}
 	usb_events();   /* drop anything older */
@@ -134,16 +164,8 @@ void usb_disconnect(void) {
 	tr("stor deact", sceUsbDeactivate(PID_STOR));
 	active = 0;
 	sceKernelDelayThread(300000);
-	if (ms_unassigned) {
-		int r = -1;
-		for (int i = 0; i < 20 && r < 0; i++) {   /* the stick can take a moment to come back */
-			r = sceIoAssign("ms0:", "msstor0p1:", "fatms0:", IOASSIGN_RDWR, NULL, 0);
-			if (r < 0) sceKernelDelayThread(100000);
-		}
-		if (r < 0) snprintf(err, sizeof err, "ms0 assign: %08X", (unsigned)r);
-		ms_unassigned = 0;
-	}
 	usb_disconnect_restore();
+	ms_reclaim();   /* last: the export is over in every case */
 }
 
 int usb_state(void) { return prepared ? sceUsbGetState() : 0; }

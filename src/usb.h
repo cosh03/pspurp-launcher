@@ -21,5 +21,7 @@ unsigned usb_events(void);
 const char *usb_error(void);
 const char *usb_trace(void);   /* the driver steps of the last connect / disconnect with their codes */
 int usb_prepared(void);
+/* 1 when ms0: could not be assigned again after the export: nothing may touch ms0: (restart the PSP) */
+int usb_ms_lost(void);
 
 #endif
