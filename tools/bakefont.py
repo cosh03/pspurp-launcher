@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
 """Bakes the launcher's bitmap font atlas (8-bit alpha) + anti-aliased discs into src/font_data.h.
 
-Usage: bakefont.py out.h FONT.ttf:SIZE[:NAME] [FONT.ttf:SIZE[:NAME] ...]
+Usage: bakefont.py out.h FONT.ttf:SIZE[:NAME[:ascii]] [...]
+
+Pixel theme (see ~/psp-easyrpg/pspurp-theme): every glyph is thresholded to 1-bit (no anti-aliasing), so
+pixel fonts stay crisp at their design size. ":ascii" bakes only U+0020-U+007E for that face (wordmark).
+The button icons are drawn as 1-bit pixel art with the LAST face's font for the START label.
+Current build (tools/bakefont.sh):
+  T=~/psp-easyrpg/pspurp-theme/fonts
+  bakefont.py src/font_data.h $T/PixelOperator-Bold.ttf:16:L $T/PixelOperator.ttf:16:M $T/PixelOperator.ttf:16:S \
+      $T/PixelOperator-Bold.ttf:32:T $T/PressStart2P-Regular.ttf:8:D $T/PressStart2P-Regular.ttf:16:W:ascii \
+      $T/PixelOperator8.ttf:8:I
 
 Each face covers Latin-1 (32..255) plus a few extras (dashes, quotes, ellipsis, bullet, arrows).
 Discs (radius 2..16) are used for rounded rectangles. Runs on the PC (Pillow), never on the PSP.
@@ -16,33 +25,36 @@ ATLAS_W = 512
 
 
 def make_icons(fontpath):
-    """PSP button glyphs, white on transparent, drawn 8x and downscaled: cross, triangle, circle,
-    square (16x16) and a START pill outline (38x12, 9 px text)."""
-    k = 8
+    """PSP button glyphs as 1-bit pixel art (13x13): cross, triangle, circle, square, and a START
+    plate (34x11) with the label in the pixel font."""
+    P = [
+        ['1.........1', '11.......11', '.11.....11.', '..11...11..', '...11.11...', '....111....',
+         '...11.11...', '..11...11..', '.11.....11.', '11.......11', '1.........1'],
+        ['.....1.....', '....111....', '....1.1....', '...11.11...', '...1...1...', '..11...11..',
+         '..1.....1..', '.11.....11.', '.1.......1.', '11111111111', '11111111111'],
+        ['...11111...', '..1111111..', '.11.....11.', '11.......11', '11.......11', '11.......11',
+         '11.......11', '11.......11', '.11.....11.', '..1111111..', '...11111...'],
+        ['11111111111', '11111111111', '11.......11', '11.......11', '11.......11', '11.......11',
+         '11.......11', '11.......11', '11.......11', '11111111111', '11111111111'],
+    ]
     out = []
-    def canvas(w, h):
-        im = Image.new('L', (w * k, h * k), 0)
-        return im, ImageDraw.Draw(im)
-    lw = int(1.6 * k)
-    im, d = canvas(16, 16)
-    d.line((3 * k, 3 * k, 13 * k, 13 * k), fill=255, width=lw)
-    d.line((13 * k, 3 * k, 3 * k, 13 * k), fill=255, width=lw)
+    for rows in P:
+        im = Image.new('L', (13, 13), 0)
+        for y, r in enumerate(rows):
+            for x, c in enumerate(r):
+                if c == '1':
+                    im.putpixel((x + 1, y + 1), 255)
+        out.append(im)
+    im = Image.new('L', (34, 11), 0)
+    d = ImageDraw.Draw(im)
+    d.rectangle((1, 0, 32, 0), fill=255); d.rectangle((1, 10, 32, 10), fill=255)
+    d.rectangle((0, 1, 0, 9), fill=255); d.rectangle((33, 1, 33, 9), fill=255)
+    f = ImageFont.truetype(fontpath, 8, layout_engine=ImageFont.Layout.BASIC)
+    d.fontmode = '1'
+    tw = f.getlength('START')
+    d.text(((34 - tw) // 2, 9), 'START', font=f, fill=255, anchor='ls')
     out.append(im)
-    im, d = canvas(16, 16)
-    d.polygon([(8 * k, 2 * k), (14.5 * k, 13.5 * k), (1.5 * k, 13.5 * k)], outline=255, width=lw)
-    out.append(im)
-    im, d = canvas(16, 16)
-    d.ellipse((2 * k, 2 * k, 14 * k, 14 * k), outline=255, width=lw)
-    out.append(im)
-    im, d = canvas(16, 16)
-    d.rectangle((3 * k, 3 * k, 13 * k, 13 * k), outline=255, width=lw)
-    out.append(im)
-    im, d = canvas(38, 12)
-    d.rounded_rectangle((0, 0, 38 * k - 1, 12 * k - 1), radius=6 * k, outline=255, width=int(1.2 * k))
-    f = ImageFont.truetype(fontpath, 9 * k, layout_engine=ImageFont.Layout.BASIC)
-    d.text((19 * k, 6 * k), 'START', font=f, fill=255, anchor='mm')
-    out.append(im)
-    return [i.resize((i.size[0] // k, i.size[1] // k), Image.LANCZOS) for i in out]
+    return out
 
 
 def main():
@@ -53,6 +65,7 @@ def main():
         parts = spec.split(':')
         path, size = parts[0], int(parts[1])
         name = parts[2] if len(parts) > 2 else f'F{size}'
+        ascii_only = len(parts) > 3 and parts[3] == 'ascii'
         font = ImageFont.truetype(path, size, layout_engine=ImageFont.Layout.BASIC)
         asc, desc = font.getmetrics()
         glyphs = []
@@ -60,12 +73,17 @@ def main():
             ch = chr(cp)
             adv = font.getlength(ch)
             box = font.getbbox(ch, anchor='ls')  # relative to baseline
+            if ascii_only and cp > 126:
+                glyphs.append((cp, None, 0, 0, 0))
+                continue
             if box[2] <= box[0] or box[3] <= box[1] or cp == 32 or 127 <= cp < 160:
                 glyphs.append((cp, None, 0, 0, adv))
                 continue
             w, h = box[2] - box[0], box[3] - box[1]
             img = Image.new('L', (w, h), 0)
-            ImageDraw.Draw(img).text((-box[0], -box[1]), ch, font=font, fill=255, anchor='ls')
+            dr = ImageDraw.Draw(img)
+            dr.fontmode = '1'   # 1-bit: pixel fonts at their design size, no anti-aliasing
+            dr.text((-box[0], -box[1]), ch, font=font, fill=255, anchor='ls')
             glyphs.append((cp, img, box[0], box[1], adv))
         faces.append(dict(name=name, size=size, asc=asc, desc=desc, glyphs=glyphs))
 

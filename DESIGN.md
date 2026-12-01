@@ -125,6 +125,22 @@ Mockups: `docs/mock-home.png` (+`@2x`), `mock-home-placeholder.png`, `mock-detai
 `mock-settings.png`, `mock-starting.png`, `mock-error.png`, `mock-empty.png`, `mock-noindex.png`;
 all drawn by `docs/mock.py` with the exact coordinates below. One screen, one row of covers.
 
+### Pixel theme (since 2026-12-01; supersedes the Noto/grey look in the mockups)
+Palette, fonts and spacing come from `~/psp-easyrpg/pspurp-theme/theme.json` (shared with the HOME menu plugin
+and the PC app) through the generated `src/theme.h`; never hardcode UI colours in main.c.
+- Colours: background `#12121E` flat, top bar (y 0-46) and footer bar (y 237-271) `#1A1A2B` closed by a 1 px
+  edge line (`#9668E2` at 59 %) + 1 px black line; text `#ECECF2`, secondary `#BFBFCB`, muted `#9292A4`;
+  frames `#9668E2`, selection `#42306E`, accent `#C49CFF`, error `#FF6B81`, ok `#7CD992`. System colours stay.
+- Fonts, all 1-bit (no anti-aliasing), baked by `tools/bakefont.sh`: **L** Pixel Operator Bold 16 (panel
+  titles), **M**/**S** Pixel Operator 16 (rows, info, hints), **T** Pixel Operator Bold 32 (home title),
+  **D** Press Start 2P 8 (section labels, filter pill, badges), **W** Press Start 2P 16 ASCII (wordmark),
+  **I** Pixel Operator 8. Button icons are 1-bit 13x13 pixel art.
+- Shapes: no smooth gradients or rounded masks. `gfx_frame` = 1-2 px border + hard shadow offset;
+  `gfx_rrect` = 1-bit staircase corners. Panels: 2 px edge frame (error panels: error colour), 4 px shadow,
+  scanline scrim. Selected row: selection fill, 1 px edge frame, pixel arrow cursor. Selected cover: 2 px
+  accent frame + hard black shadow; others a 1 px dark keyline. Glow band: 8 stepped bands per side.
+  Titles and labels get a 1 px black text shadow. Wait screens ("…") show three stepping pixel dots.
+
 ### Typography (one family: Noto Sans, OFL)
 - `/usr/share/fonts/noto/NotoSans-Bold.ttf` → **L** = 22 px (cap ≈ 16): game title, wordmark, panel titles.
 - `/usr/share/fonts/noto/NotoSans-Medium.ttf` → **M** = 18 px (cap ≈ 13): info line, panel rows, messages.

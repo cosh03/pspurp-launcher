@@ -4,6 +4,7 @@
  *    commands or vertices that are still in the CPU data cache;
  *  - every texture the CPU writes is written back from the data cache before the GE reads it;
  *  - the flip waits for vblank (no tearing, no flip queued behind a slow frame). */
+#include <math.h>
 #include "gfx.h"
 #include "font_data.h"
 #include <pspkernel.h>
@@ -95,6 +96,7 @@ static void bind_font(void) {
 	sceGuClutLoad(256 / 8, clut);
 	sceGuTexMode(GU_PSM_T8, 0, 0, 0);
 	sceGuTexImage(0, FONT_ATLAS_W, FONT_ATLAS_H, FONT_ATLAS_W, font_atlas);
+	filter(0);   /* 1-bit pixel glyphs: always nearest, even right after a linearly scaled cover */
 	sceGuTexFunc(GU_TFX_MODULATE, GU_TCC_RGBA);
 	sceGuTexWrap(GU_CLAMP, GU_CLAMP);
 	sceGuTexFlush();
@@ -165,24 +167,33 @@ static void atlas_sprite(VtxTC *v, int u, int vv, int uw, int vh, float x, float
 	v[1].u = u + uw; v[1].v = vv + vh; v[1].c = c; v[1].x = x + w; v[1].y = y + h; v[1].z = 0;
 }
 
+/* pixel-art rounded rectangle (PSPURP pixel theme): the corners are a 1-bit staircase of a circle of
+ * radius r, one rect per corner row; no anti-aliasing, so it stays crisp like the rest of the UI. */
 void gfx_rrect(float x, float y, float w, float h, int r, uint32_t c) {
 	if (w <= 0 || h <= 0) return;
 	if (r > w / 2) r = (int)(w / 2);
 	if (r > h / 2) r = (int)(h / 2);
-	if (r < FONT_DISC_MIN) { gfx_rect(x, y, w, h, c); return; }
-	if (r >= FONT_DISC_MIN + FONT_DISCS) r = FONT_DISC_MIN + FONT_DISCS - 1;
-	const FontDisc *d = &font_discs[r - FONT_DISC_MIN];
-	/* body: middle column + left/right bands */
-	gfx_rect(x + r, y, w - 2 * r, h, c);
-	gfx_rect(x, y + r, r, h - 2 * r, c);
-	gfx_rect(x + w - r, y + r, r, h - 2 * r, c);
-	bind_font();
-	VtxTC *v = sceGuGetMemory(8 * sizeof(VtxTC));
-	atlas_sprite(v + 0, d->x, d->y, r, r, x, y, r, r, c);
-	atlas_sprite(v + 2, d->x + r, d->y, r, r, x + w - r, y, r, r, c);
-	atlas_sprite(v + 4, d->x, d->y + r, r, r, x, y + h - r, r, r, c);
-	atlas_sprite(v + 6, d->x + r, d->y + r, r, r, x + w - r, y + h - r, r, r, c);
-	sceGuDrawArray(GU_SPRITES, FMT_TC, 8, 0, v);
+	if (r < 2) { gfx_rect(x, y, w, h, c); return; }
+	x = (int)(x + 0.5f); y = (int)(y + 0.5f); w = (int)(w + 0.5f); h = (int)(h + 0.5f);
+	for (int j = 0; j < r; j++) {
+		float dy = r - j - 0.5f;
+		int in = r - (int)(sqrtf((float)r * r - dy * dy) + 0.5f);
+		gfx_rect(x + in, y + j, w - 2 * in, 1, c);
+		gfx_rect(x + in, y + h - 1 - j, w - 2 * in, 1, c);
+	}
+	gfx_rect(x, y + r, w, h - 2 * r, c);
+}
+
+/* pixel frame: t px border in c, filled with fill (alpha 0 = hollow), optional hard shadow offset sh */
+void gfx_frame(float x, float y, float w, float h, int t, uint32_t c, uint32_t fill, int sh, uint32_t shadow) {
+	if (w <= 0 || h <= 0) return;
+	x = (int)(x + 0.5f); y = (int)(y + 0.5f); w = (int)(w + 0.5f); h = (int)(h + 0.5f);
+	if (sh) gfx_rect(x + sh, y + sh, w, h, shadow);
+	if (fill >> 24) gfx_rect(x + t, y + t, w - 2 * t, h - 2 * t, fill);
+	gfx_rect(x, y, w, t, c);
+	gfx_rect(x, y + h - t, w, t, c);
+	gfx_rect(x, y + t, t, h - 2 * t, c);
+	gfx_rect(x + w - t, y + t, t, h - 2 * t, c);
 }
 
 int tex_alloc(Texture *t, int w, int h) {

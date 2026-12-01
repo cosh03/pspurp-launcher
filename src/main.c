@@ -22,6 +22,7 @@
 #include "usb.h"
 #include "devlink.h"
 #include "pspurp_remote.h"
+#include "theme.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -31,13 +32,17 @@ PSP_HEAP_SIZE_KB(-2048);
 #define PSPURP_VERSION "1.1"
 #endif
 
-/* ---------------------------------------------------------------- colours */
-#define C_TEXT HEX(0xF2F4F7, 255)
-#define C_TEXT2 HEX(0xAEB6C4, 255)
-#define C_MUTED HEX(0x8A93A3, 255)
-#define C_PANEL HEX(0x1E222B, 245)
-#define BG_TOP 0x171A21
-#define BG_BOTTOM 0x0B0D11
+/* ---------------------------------------------------------------- colours (pixel theme: theme.h,
+ * generated from ~/psp-easyrpg/pspurp-theme/theme.json, shared with the HOME menu and the PC app) */
+#define C_TEXT HEX(TH_TEXT, 255)
+#define C_TEXT2 HEX(TH_TEXT2, 255)
+#define C_MUTED HEX(TH_DIM, 255)
+#define C_PANEL HEX(TH_BG, 248)
+#define C_EDGE HEX(TH_EDGE, 255)
+#define C_ACCENT HEX(TH_ACCENT, 255)
+#define C_SHADOW HEX(TH_SHADOW, 255)
+#define BG_TOP TH_BG
+#define BG_BOTTOM TH_BG
 
 typedef struct { const char *raw, *shortname, *longname; unsigned rgb; } SysInfo;
 static const SysInfo SYSINFO[] = {
@@ -67,7 +72,7 @@ static const int FILTERS[] = {-1, SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS
 static const char *filter_label(int f) { return f < 0 ? "All" : system_label(f); }
 static unsigned filter_rgb(int f) {
 	static const unsigned c[] = {0x4F8EF7, 0x8E6CF7, 0x6DBE45, 0xE4473F, 0xFFA300, 0xF2C94C, 0xE8558F, 0x41A6F6, 0x3DBE8B, 0x6B7280};
-	return f < 0 || f >= SYS_COUNT ? 0xE6E8EC : c[f];
+	return f < 0 || f >= SYS_COUNT ? TH_ACCENT : c[f];
 }
 
 static uint32_t with_alpha(unsigned rgb, float a) {
@@ -103,7 +108,7 @@ static unsigned now_ms;
 
 static int text_game = -1, text_prev = -1;  /* title/info crossfade */
 static unsigned text_t0;
-static unsigned glow_from = 0xE6E8EC, glow_to = 0xE6E8EC, glow_t0;
+static unsigned glow_from = TH_EDGE, glow_to = TH_EDGE, glow_t0;
 
 /* filter slide */
 static int *old_view, old_nview, filt_dir;
@@ -115,8 +120,8 @@ static int filt_anim;
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO };
 #define SETTINGS_ROWS 5
 enum { SR_BADGES, SR_USB, SR_USB_AUTO, SR_RELOAD, SR_SYSTEM };
-#define C_OK HEX(0x6DBE45, 255)
-#define C_WARN HEX(0xF2706B, 255)
+#define C_OK HEX(TH_OK, 255)
+#define C_WARN HEX(TH_ERROR, 255)
 
 /* device report (device.json) and the installers the PC app staged (staged.json) */
 static DeviceInfo dev;
@@ -226,7 +231,7 @@ static void set_selection(int s, unsigned dur) {
 		text_prev = text_game;
 		text_game = g;
 		text_t0 = now_ms;
-		unsigned c = g >= 0 ? game_rgb(&lib.games[g]) : 0xE6E8EC;
+		unsigned c = g >= 0 ? game_rgb(&lib.games[g]) : TH_EDGE;
 		if (c != glow_to) {
 			float t = clamp01((now_ms - glow_t0) / 240.0f);
 			glow_from = mix_rgb(glow_from, glow_to, t);
@@ -352,18 +357,38 @@ static void date_text(unsigned t, char *out, int len) {
 }
 
 /* ---------------------------------------------------------------- drawing */
+/* text with a 1 px hard pixel shadow (down-right), as in the HOME menu */
+static float text_sh(int face, float x, float y, const char *s, uint32_t c, int align) {
+	gfx_text(face, x + 1, y + 1, s, HEX(TH_SHADOW, (int)((c >> 24) * 0.85f)), align);
+	return gfx_text(face, x, y, s, c, align);
+}
+
+/* pixel section label (8x8 display font, accent) */
+static void section(float x, float mid, const char *label, float a) {
+	text_sh(FACE_D, x, baseline_mid(FACE_D, mid), label, col_alpha(C_ACCENT, a), ALIGN_LEFT);
+}
+
+/* selected panel row: selection fill, 1 px edge frame, pixel arrow cursor in the accent */
+static void sel_row(float x, float y, float w, float h, float a) {
+	gfx_frame(x, y, w, h, 1, col_alpha(C_EDGE, a), HEX(TH_SEL, (int)(255 * a)), 0, 0);
+	int cx = (int)x + 5, cy = (int)(y + h / 2);
+	for (int i = 0; i < 4; i++) gfx_rect(cx + i, cy - 3 + i, 1, 7 - 2 * i, col_alpha(C_ACCENT, a));
+}
+
+/* flat navy, a top bar and a footer bar, each closed by a 1 px edge line + 1 px shadow line */
 static void draw_background(void) {
-	gfx_vgrad(0, 0, SCR_W, SCR_H, HEX(BG_TOP, 255), HEX(BG_BOTTOM, 255));
+	gfx_rect(0, 0, SCR_W, SCR_H, HEX(TH_BG, 255));
+	gfx_rect(0, 0, SCR_W, 47, HEX(TH_SURFACE, 255));
+	gfx_rect(0, 47, SCR_W, 1, HEX(TH_EDGE, 150));
+	gfx_rect(0, 48, SCR_W, 1, C_SHADOW);
+	gfx_rect(0, 236, SCR_W, 1, HEX(TH_EDGE, 150));
+	gfx_rect(0, 237, SCR_W, SCR_H - 237, HEX(TH_SURFACE, 255));
 }
 
 static void draw_wordmark(float alpha) {
-	const char *w = "PSPURP";
-	float x = 16, y = baseline_mid(FACE_L, 24);
-	char ch[2] = {0, 0};
-	for (const char *p = w; *p; p++) {
-		ch[0] = *p;
-		x += gfx_text(FACE_L, x, y, ch, col_alpha(C_TEXT, alpha), ALIGN_LEFT) + 4;
-	}
+	float y = baseline_mid(FACE_W, 24);
+	gfx_text(FACE_W, 18, y + 2, "PSPURP", col_alpha(C_SHADOW, alpha), ALIGN_LEFT);
+	gfx_text(FACE_W, 16, y, "PSPURP", col_alpha(C_ACCENT, alpha), ALIGN_LEFT);
 }
 
 static void draw_icon(int icon, float x, float y, uint32_t c) {
@@ -374,18 +399,22 @@ static void draw_icon(int icon, float x, float y, uint32_t c) {
 }
 
 static void draw_pill(float cx, float cy, const char *text, unsigned rgb, float alpha, float xoff) {
-	float tw = text_width(FACE_S, text);
-	float w = tw + 32, h = 24;
-	gfx_rrect(cx - w / 2, cy - h / 2, w, h, 12, HEX(0xFFFFFF, (int)(28 * alpha)));
-	gfx_text(FACE_S, cx + xoff, baseline_mid(FACE_S, cy), text, with_alpha(rgb, alpha), ALIGN_CENTER);
-	gfx_text(FACE_S, cx - w / 2 - 12, baseline_mid(FACE_S, cy), "L", col_alpha(C_MUTED, 1), ALIGN_RIGHT);
-	gfx_text(FACE_S, cx + w / 2 + 12, baseline_mid(FACE_S, cy), "R", col_alpha(C_MUTED, 1), ALIGN_LEFT);
+	float tw = text_width(FACE_D, text);
+	float w = (int)(tw + 32) & ~1, h = 22;
+	float x0 = (int)(cx - w / 2), y0 = (int)(cy - h / 2);
+	/* pixel pill: shadow, edge outline, bar fill inside */
+	gfx_rrect(x0 + 2, y0 + 2, w, h, 6, col_alpha(C_SHADOW, alpha));
+	gfx_rrect(x0, y0, w, h, 6, with_alpha(TH_EDGE, alpha));
+	gfx_rrect(x0 + 1, y0 + 1, w - 2, h - 2, 5, with_alpha(TH_BAR_BG, alpha));
+	text_sh(FACE_D, cx + xoff, baseline_mid(FACE_D, cy), text, with_alpha(rgb, alpha), ALIGN_CENTER);
+	text_sh(FACE_D, cx - w / 2 - 10, baseline_mid(FACE_D, cy), "L", col_alpha(C_MUTED, 1), ALIGN_RIGHT);
+	text_sh(FACE_D, cx + w / 2 + 12, baseline_mid(FACE_D, cy), "R", col_alpha(C_MUTED, 1), ALIGN_LEFT);
 }
 
 /* placeholder card: system tint + title (2 lines max) + short system name */
 static void draw_placeholder(const Game *g, float x, float y, float w, float h, float bright, float alpha) {
 	unsigned rgb = game_rgb(g);
-	unsigned fill = mix_rgb(0x1C2028, rgb, 0.35f);
+	unsigned fill = mix_rgb(TH_SURFACE, rgb, 0.30f);
 	unsigned fb = mix_rgb(0, fill, bright);
 	gfx_rect(x, y, w, h, with_alpha(fb, alpha));
 	uint32_t fr = with_alpha(mix_rgb(0, rgb, bright), 0.6f * alpha);
@@ -433,12 +462,11 @@ static void draw_cover(int gi, float cx, float cy, float scale, float bright, fl
 	float x = cx - w / 2, y = cy - h / 2;
 	float wsel = (scale - 1) / 0.10f;
 	if (wsel > 1) wsel = 1;
-	if (wsel > 0.01f) { /* shadow: 3 outset steps + core */
-		float sa = 0.5f * wsel * alpha;
-		gfx_rect(x - 4, y, w + 8, h + 8, HEX(0, (int)(sa * 0.25f * 255)));
-		gfx_rect(x - 2, y + 2, w + 4, h + 4, HEX(0, (int)(sa * 0.35f * 255)));
-		gfx_rect(x, y + 4, w, h, HEX(0, (int)(sa * 0.8f * 255)));
-	}
+	x = (int)(x + 0.5f); y = (int)(y + 0.5f); w = (int)(w + 0.5f); h = (int)(h + 0.5f);
+	if (wsel > 0.01f) /* hard pixel shadow, down-right, outside the 2 px frame */
+		gfx_rect(x + 2, y + 2, w + 4, h + 4, HEX(TH_SHADOW, (int)(200 * wsel * alpha)));
+	else /* unselected: a 1 px dark keyline */
+		gfx_frame(x - 1, y - 1, w + 2, h + 2, 1, HEX(TH_BAR_BG, (int)(255 * alpha)), 0, 0, 0);
 	int cst;
 	unsigned age = 0;
 	const Texture *t = cover_get(gi, &cst, &age);
@@ -449,7 +477,7 @@ static void draw_cover(int gi, float cx, float cy, float scale, float bright, fl
 		gfx_tex(t, x, y, w, h, RGBA(b, b, b, (int)(fade * alpha * 255)), scale != 1.0f);
 	}
 	if (wsel > 0.01f) {
-		uint32_t fc = HEX(0xFFFFFF, (int)(230 * wsel * alpha));
+		uint32_t fc = HEX(TH_ACCENT, (int)(255 * wsel * alpha));
 		gfx_rect(x - 2, y - 2, w + 4, 2, fc);
 		gfx_rect(x - 2, y + h, w + 4, 2, fc);
 		gfx_rect(x - 2, y, 2, h, fc);
@@ -457,9 +485,10 @@ static void draw_cover(int gi, float cx, float cy, float scale, float bright, fl
 	}
 	if (st.badges && !selected && wsel < 0.5f) {
 		const char *lab = game_short(g);
-		float bw = text_width(FACE_S, lab) + 14;
-		gfx_rrect(x + 6, y + 56, bw, 18, 9, with_alpha(game_rgb(g), alpha * (1 - wsel * 2)));
-		gfx_text(FACE_S, x + 6 + bw / 2, baseline_mid(FACE_S, y + 65), lab, HEX(0x0B0D11, (int)(255 * alpha * (1 - wsel * 2))), ALIGN_CENTER);
+		float bw = (int)text_width(FACE_D, lab) + 8, ba = alpha * (1 - wsel * 2);
+		gfx_rect(x + 6, y + 62, bw, 12, HEX(TH_SHADOW, (int)(255 * ba)));
+		gfx_rrect(x + 5, y + 61, bw, 12, 2, with_alpha(game_rgb(g), ba));
+		gfx_text(FACE_D, x + 5 + bw / 2, baseline_mid(FACE_D, y + 67), lab, HEX(TH_BG, (int)(255 * ba)), ALIGN_CENTER);
 	}
 }
 
@@ -516,29 +545,29 @@ static void draw_title_info(int gi, float alpha, float xoff) {
 	if (gi < 0 || alpha <= 0) return;
 	const Game *g = &lib.games[gi];
 	char buf[200], rest[200];
-	gfx_text(FACE_L, 240 + xoff, baseline_top(FACE_L, 170), text_fit(FACE_L, g->title, 448, buf, sizeof buf), col_alpha(C_TEXT, alpha), ALIGN_CENTER);
+	text_sh(FACE_T, 240 + xoff, baseline_top(FACE_T, 164), text_fit(FACE_T, g->title, 448, buf, sizeof buf), col_alpha(C_TEXT, alpha), ALIGN_CENTER);
 	info_line(g, rest, sizeof rest, 1);
 	const char *sysn = game_long(g);
 	float w1 = text_width(FACE_M, sysn);
 	char fit[200];
 	const char *r = text_fit(FACE_M, rest, 448 - w1, fit, sizeof fit);
 	float total = w1 + text_width(FACE_M, r);
-	float x = 240 - total / 2 + xoff, y = baseline_top(FACE_M, 202);
+	float x = 240 - total / 2 + xoff, y = baseline_top(FACE_M, 200);
 	gfx_text(FACE_M, x, y, sysn, with_alpha(game_rgb(g), alpha), ALIGN_LEFT);
 	gfx_text(FACE_M, x + w1, y, r, col_alpha(C_TEXT2, alpha), ALIGN_LEFT);
 }
 
 static void draw_footer(float alpha) {
-	float x = 16, y = baseline_mid(FACE_S, 252);
-	uint32_t c = col_alpha(C_MUTED, alpha);
-	draw_icon(ICON_CROSS, x, 244, c);
-	x += 22;
-	x += gfx_text(FACE_S, x, y, "Start", c, ALIGN_LEFT) + 26;
-	draw_icon(ICON_TRIANGLE, x, 244, c);
-	x += 22;
-	x += gfx_text(FACE_S, x, y, "Details \xC2\xB7 Sort", c, ALIGN_LEFT) + 26;
-	draw_icon(ICON_START, x, 246, c);
-	x += 44;
+	float x = 16, y = baseline_mid(FACE_S, 254);
+	uint32_t c = col_alpha(C_MUTED, alpha), ic = col_alpha(C_ACCENT, alpha);
+	draw_icon(ICON_CROSS, x, 248, ic);
+	x += 19;
+	x += gfx_text(FACE_S, x, y, "Start", c, ALIGN_LEFT) + 22;
+	draw_icon(ICON_TRIANGLE, x, 248, ic);
+	x += 19;
+	x += gfx_text(FACE_S, x, y, "Details \xC2\xB7 Sort", c, ALIGN_LEFT) + 22;
+	draw_icon(ICON_START, x, 249, ic);
+	x += 40;
 	gfx_text(FACE_S, x, y, "Settings", c, ALIGN_LEFT);
 }
 
@@ -548,8 +577,11 @@ static void draw_home(void) {
 	/* glow band */
 	float gt = clamp01((now_ms - glow_t0) / 240.0f);
 	unsigned gc = mix_rgb(glow_from, glow_to, gt);
-	gfx_hgrad(0, 56, 240, 112, HEX(gc, 0), HEX(gc, 41));
-	gfx_hgrad(240, 56, 240, 112, HEX(gc, 41), HEX(gc, 0));
+	for (int i = 0; i < 8; i++) { /* stepped glow: 8 hard bands each side, no smooth gradient */
+		int a8 = 5 * (i + 1);
+		gfx_rect(i * 30, 60, 30, 104, HEX(gc, a8));
+		gfx_rect(450 - i * 30, 60, 30, 104, HEX(gc, a8));
+	}
 
 	/* filter pill + counter */
 	float fo = 1, fx = 0;
@@ -607,8 +639,8 @@ static void draw_home(void) {
 			gfx_rect(240 + hw, 112 - hh, SCR_W - 240 - hw, 2 * hh, sc);
 			char buf[200], fit[200];
 			snprintf(buf, sizeof buf, "Starting %s\xE2\x80\xA6", g->title);
-			gfx_text(FACE_L, 240, baseline_top(FACE_L, 174), text_fit(FACE_L, buf, 448, fit, sizeof fit), C_TEXT, ALIGN_CENTER);
-			gfx_text(FACE_M, 240, baseline_top(FACE_M, 204), game_long(g), HEX(game_rgb(g), 255), ALIGN_CENTER);
+			text_sh(FACE_T, 240, baseline_top(FACE_T, 164), text_fit(FACE_T, buf, 448, fit, sizeof fit), C_TEXT, ALIGN_CENTER);
+			text_sh(FACE_M, 240, baseline_top(FACE_M, 200), game_long(g), HEX(game_rgb(g), 255), ALIGN_CENTER);
 			return;
 		}
 		/* title/info crossfade: old out 80 ms, new in 100 ms */
@@ -622,22 +654,36 @@ static void draw_home(void) {
 static void draw_message(const char *big, const char *small) {
 	draw_background();
 	draw_wordmark(1);
-	gfx_text(FACE_L, 240, baseline_top(FACE_L, 108), big, C_TEXT, ALIGN_CENTER);
-	gfx_text(FACE_M, 240, baseline_top(FACE_M, 140), small, C_TEXT2, ALIGN_CENTER);
+	float w = text_width(FACE_L, big), w2 = small && *small ? text_width(FACE_M, small) : 0;
+	if (w2 > w) w = w2;
+	w = (int)(w + 48) & ~1;
+	if (w > 456) w = 456;
+	int two = small && *small, n = strlen(big);
+	int busy = n >= 3 && !strcmp(big + n - 3, "\xE2\x80\xA6");   /* "...": a wait screen */
+	float h = (two ? 72 : 48) + (busy ? 12 : 0);
+	gfx_frame(240 - w / 2, 136 - (int)h / 2, w, h, 2, C_EDGE, C_PANEL, 3, C_SHADOW);
+	float y = 136 - h / 2 + 12;
+	text_sh(FACE_L, 240, baseline_top(FACE_L, y), big, C_TEXT, ALIGN_CENTER);
+	if (two) gfx_text(FACE_M, 240, baseline_top(FACE_M, y + 26), small, C_TEXT2, ALIGN_CENTER);
+	/* wait screens: three pixel dots that step every 300 ms */
+	if (busy)
+		for (int i = 0; i < 3; i++)
+			gfx_rect(232 + i * 7, y + (two ? 50 : 24), 3, 3, (int)(now_ms / 300) % 3 == i ? C_ACCENT : HEX(TH_SEL, 255));
 }
 
 static void card(float x0, float y0, float x1, float y1, unsigned accent, float a, float rise) {
+	/* pixel window: 2 px edge frame (error panels: error colour), hard shadow; the system colour
+	 * stays as a 2 px strip under the top frame */
 	float w = x1 - x0 + 1, h = y1 - y0 + 1;
-	y0 += rise;
-	gfx_rect(x0 - 4, y0 + 2, w + 8, h + 8, HEX(0, (int)(40 * a)));
-	gfx_rect(x0 - 2, y0 + 4, w + 4, h + 4, HEX(0, (int)(60 * a)));
-	gfx_rect(x0, y0, w, h, col_alpha(C_PANEL, a));
-	gfx_rect(x0, y0, w, 2, with_alpha(accent, a));
+	y0 = (int)(y0 + rise + 0.5f);
+	unsigned border = accent == TH_ERROR ? TH_ERROR : TH_EDGE;
+	gfx_frame(x0, y0, w, h, 2, with_alpha(border, a), col_alpha(C_PANEL, a), 4, HEX(TH_SHADOW, (int)(170 * a)));
+	gfx_rect(x0 + 2, y0 + 2, w - 4, 1, with_alpha(accent == TH_ERROR ? TH_ERROR : TH_SEL, a));
 }
 
 static void hint(int icon, float x, float y, const char *label, float a) {
-	draw_icon(icon, x, y - 8, col_alpha(C_MUTED, a));
-	gfx_text(FACE_S, x + 22, baseline_mid(FACE_S, y), label, col_alpha(C_MUTED, a), ALIGN_LEFT);
+	draw_icon(icon, x, y - 7, col_alpha(C_ACCENT, a));
+	gfx_text(FACE_S, x + 19, baseline_mid(FACE_S, y), label, col_alpha(C_MUTED, a), ALIGN_LEFT);
 }
 
 static float panel_alpha(void) {
@@ -691,7 +737,7 @@ static void sys_line(float y, const char *label, const char *value, uint32_t vc,
 static void draw_system_panel(float a, float rise, unsigned acc) {
 	char v[160], fw[16], cfw[64], how[64];
 	card(40, 20, 439, 251, acc, a, rise);
-	gfx_text(FACE_S, 56, baseline_mid(FACE_S, 36 + rise), "SYSTEM", col_alpha(C_MUTED, a), ALIGN_LEFT);
+	section(56, 36 + rise, "SYSTEM", a);
 	float y = 50 + rise;
 	int ram = device_ram_mb(dev.model);
 	if (ram) snprintf(v, sizeof v, "%s  \xC2\xB7  %d MB", device_model_name(dev.model), ram);
@@ -717,8 +763,7 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 		for (int i = 0; i < nsys_actions; i++) {
 			float ry = y + i * 28;
 			if (i == panel_row) {
-				gfx_rect(52, ry, 376, 26, HEX(0xFFFFFF, (int)(31 * a)));
-				gfx_rect(52, ry + 4, 4, 18, with_alpha(acc, a));
+				sel_row(52, ry, 376, 26, a);
 			}
 			snprintf(v, sizeof v, "%s  \xC2\xB7  %s %s", action_label(sys_actions[i]), sys_actions[i]->tool, sys_actions[i]->version);
 			char fit[200];
@@ -742,10 +787,10 @@ static void draw_confirm_panel(float a, float rise, unsigned acc) {
 	const StagedItem *it = confirm_item;
 	if (!it) return;
 	char v[200], fit[200];
-	card(40, 20, 439, 251, 0xF2706B, a, rise);
+	card(40, 20, 439, 251, TH_ERROR, a, rise);
 	int persist = !strcmp(it->action, "persist");
-	gfx_text(FACE_L, 56, baseline_top(FACE_L, 32 + rise), persist ? "Make CFW permanent" : "Update CFW",
-	         col_alpha(C_TEXT, a), ALIGN_LEFT);
+	text_sh(FACE_L, 56, baseline_top(FACE_L, 32 + rise), persist ? "Make CFW permanent" : "Update CFW",
+	        col_alpha(C_TEXT, a), ALIGN_LEFT);
 	snprintf(v, sizeof v, "This starts %s %s. It changes the", it->tool, it->version);
 	const char *generic[5] = {
 		v,
@@ -794,7 +839,7 @@ static void draw_howto_panel(float a, float rise) {
 	if (!it) return;
 	char v[200], fit[200];
 	const char *name = it->xmb_title[0] ? it->xmb_title : it->tool;
-	card(40, 20, 439, 251, 0xF2706B, a, rise);
+	card(40, 20, 439, 251, TH_ERROR, a, rise);
 	snprintf(v, sizeof v, "Start %s from the PSP menu", name);
 	gfx_text(FACE_L, 56, baseline_top(FACE_L, 32 + rise), text_fit(FACE_L, v, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
 	char l2[120];
@@ -830,25 +875,26 @@ static void draw_howto_panel(float a, float rise) {
 static void draw_panel(void) {
 	float a = panel_alpha();
 	float rise = 12 * (1 - a);
-	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(140 * a)));
+	gfx_rect(0, 0, SCR_W, SCR_H, HEX(TH_BG, (int)(150 * a)));
+	/* scrim as a 1-in-2 pixel scanline over the home screen */
+	for (int y = 0; y < SCR_H; y += 2) gfx_rect(0, y, SCR_W, 1, HEX(TH_SHADOW, (int)(60 * a)));
 	const Game *g = cur_game();
-	unsigned acc = g ? game_rgb(g) : 0xE6E8EC;
+	unsigned acc = g ? game_rgb(g) : TH_ACCENT;
 	char buf[200], fit[200];
 	if (panel == P_DETAILS) {
 		card(40, 32, 439, 247, acc, a, rise);
-		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 50 + rise), "SORT BY", col_alpha(C_MUTED, a), ALIGN_LEFT);
-		gfx_text(FACE_S, 232, baseline_mid(FACE_S, 50 + rise), "DETAILS", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		section(56, 50 + rise, "SORT BY", a);
+		section(232, 50 + rise, "DETAILS", a);
 		static const char *S4[] = {"Recently played", "Title", "Recently added", "System"};
 		for (int i = 0; i < SORT_COUNT; i++) {
 			float y = 68 + i * 28 + rise;
 			if (i == panel_row) {
-				gfx_rect(52, y, 160, 26, HEX(0xFFFFFF, (int)(31 * a)));
-				gfx_rect(52, y + 4, 4, 18, with_alpha(acc, a));
+				sel_row(52, y, 160, 26, a);
 			}
 			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 13), S4[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 		}
 		if (g) {
-			gfx_text(FACE_L, 232, baseline_top(FACE_L, 68 + rise), text_fit(FACE_L, g->title, 196, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+			text_sh(FACE_L, 232, baseline_top(FACE_L, 68 + rise), text_fit(FACE_L, g->title, 196, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
 			const char *lines[5];
 			char l3[64], l4[64];
 			lines[0] = game_long(g);
@@ -870,21 +916,20 @@ static void draw_panel(void) {
 		hint(ICON_CIRCLE, 316, 230 + rise, "Close", a);
 	} else if (panel == P_SETTINGS) {
 		card(40, 32, 439, 247, acc, a, rise);
-		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 50 + rise), "SETTINGS", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		section(56, 50 + rise, "SETTINGS", a);
 		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Connect to PC", "Connect when the cable is plugged in",
 		                                          "Reload library", "System"};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
 			float y = 60 + i * 24 + rise;
 			if (i == panel_row) {
-				gfx_rect(52, y, 376, 23, HEX(0xFFFFFF, (int)(31 * a)));
-				gfx_rect(52, y + 3, 4, 17, with_alpha(acc, a));
+				sel_row(52, y, 376, 23, a);
 			}
 			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 11.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
 			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 11.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
-		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 188 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		section(56, 188 + rise, "ABOUT", a);
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
 		char l0[96], l3[64];
@@ -901,8 +946,11 @@ static void draw_panel(void) {
 	} else if (panel == P_HOWTO) {
 		draw_howto_panel(a, rise);
 	} else if (panel == P_ERROR) {
-		card(40, 76, 439, 195, acc, a, rise);
-		gfx_text(FACE_L, 56, baseline_top(FACE_L, 88 + rise), text_fit(FACE_L, err_title, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+		card(40, 76, 439, 195, TH_ERROR, a, rise);
+		gfx_rrect(56, 89 + rise, 14, 14, 3, col_alpha(C_WARN, a));
+		gfx_rect(62, 92 + rise, 2, 5, HEX(TH_BG, (int)(255 * a)));
+		gfx_rect(62, 99 + rise, 2, 2, HEX(TH_BG, (int)(255 * a)));
+		text_sh(FACE_L, 78, baseline_top(FACE_L, 88 + rise), text_fit(FACE_L, err_title, 346, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
 		gfx_text(FACE_M, 56, baseline_top(FACE_M, 120 + rise), err_what, col_alpha(C_TEXT2, a), ALIGN_LEFT);
 		/* middle-ellipsize the path: keep the start and the last two parts */
 		const char *p = err_path;
@@ -1112,20 +1160,22 @@ static void draw_usb(void) {
 	draw_background();
 	draw_wordmark(1);
 	/* a plug: two prongs into a body, cable below */
-	unsigned c = 0x4F8EF7;
+	unsigned c = TH_ACCENT;
 	float pulse = usb_host_seen ? 1 : 0.55f + 0.45f * (0.5f + 0.5f * sinf((now_ms - usb_t0) / 300.0f));
+	pulse = (int)(pulse * 4 + 0.5f) / 4.0f;   /* stepped, like a pixel-art blink */
+	gfx_rect(225, 65, 36, 26, HEX(TH_SHADOW, 255));
 	gfx_rrect(222, 62, 36, 26, 4, with_alpha(c, pulse));
 	gfx_rect(229, 50, 6, 12, with_alpha(c, pulse));
 	gfx_rect(245, 50, 6, 12, with_alpha(c, pulse));
 	gfx_rect(237, 88, 6, 14, with_alpha(c, pulse));
-	gfx_text(FACE_L, 240, baseline_top(FACE_L, 116), "Connected to PC", C_TEXT, ALIGN_CENTER);
+	text_sh(FACE_L, 240, baseline_top(FACE_L, 116), "Connected to PC", C_TEXT, ALIGN_CENTER);
 	gfx_text(FACE_M, 240, baseline_top(FACE_M, 146),
 	         usb_host_seen ? "Your PC can sync now." : "Waiting for the PC\xE2\x80\xA6", C_TEXT2, ALIGN_CENTER);
 	const char *l2 = usb_warn_t && now_ms - usb_warn_t < 4000 ? "The PC still has the Memory Stick. Press Circle again to disconnect anyway."
 	               : "When it's done, eject the PSP on the PC. Your games show up here.";
 	gfx_text(FACE_S, 240, baseline_top(FACE_S, 172), l2,
 	         usb_warn_t && now_ms - usb_warn_t < 4000 ? C_WARN : C_MUTED, ALIGN_CENTER);
-	hint(ICON_CIRCLE, 200, 244, "Disconnect", 1);
+	hint(ICON_CIRCLE, 200, 254, "Disconnect", 1);
 }
 
 /* ---------------------------------------------------------------- developer "PC control" mode */
@@ -1185,8 +1235,8 @@ static void dev_launch(void) {
 static void draw_toast(void) {
 	if (!toast[0] || now_ms - toast_t0 > 3500) return;
 	float a = clamp01((3500 - (now_ms - toast_t0)) / 300.0f) * clamp01((now_ms - toast_t0) / 150.0f);
-	float w = text_width(FACE_S, toast) + 28;
-	gfx_rrect(240 - w / 2, 206, w, 24, 8, HEX(0x2A2F3A, (int)(240 * a)));
+	float w = (int)(text_width(FACE_S, toast) + 28) & ~1;
+	gfx_frame(240 - w / 2, 206, w, 24, 1, col_alpha(C_EDGE, a), HEX(TH_BAR_BG, (int)(245 * a)), 2, col_alpha(C_SHADOW, a));
 	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 218), toast, col_alpha(C_TEXT, a), ALIGN_CENTER);
 }
 

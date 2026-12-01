@@ -28,8 +28,10 @@ void gfx_hgrad(float x, float y, float w, float h, uint32_t left, uint32_t right
 /* draws tex (whole) into the rect; tint multiplies (0xFFFFFFFF = as is) */
 void gfx_tex(const Texture *t, float x, float y, float w, float h, uint32_t tint, int linear);
 void gfx_tex_sub(const Texture *t, int u, int v, int uw, int vh, float x, float y, float w, float h, uint32_t tint, int linear);
-/* rounded rectangle from a baked quarter-circle mask (radius r <= 16) */
+/* pixel-art rounded rectangle: 1-bit staircase corners of radius r */
 void gfx_rrect(float x, float y, float w, float h, int r, uint32_t c);
+/* pixel frame: t px border c, inner fill (alpha 0 = none), hard shadow offset sh (0 = none) */
+void gfx_frame(float x, float y, float w, float h, int t, uint32_t c, uint32_t fill, int sh, uint32_t shadow);
 
 int tex_alloc(Texture *t, int w, int h);
 void tex_free(Texture *t);
