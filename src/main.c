@@ -1558,7 +1558,11 @@ static void dev_start(int from_combo) {
 	int r = devlink_load(dir, err, sizeof err);
 	if (r < 0) { logf_("dev: %s", err); show_toast(err); return; }
 	logf_("dev: PSPLink loaded from %s", dir);
+	{ DeviceInfo d2; d2 = dev; device_poll_power(&d2);
+	  logf_("dev: power after PSPLink: battery %d%%, ac %d, charging %d, usb %03X", d2.battery_percent, d2.ac_power,
+	        d2.battery_charging, usb_state_raw()); }
 	pspurp_remote_start(0);
+	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
 	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
 }
 
@@ -1850,6 +1854,8 @@ int main(int argc, char *argv[]) {
 	sync_check();   /* a sync through a card reader: the summary at the next start */
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
+	if (dev_on) logf_("boot: after dev start + usb auto (%s)", st.usb_auto ? "auto on, paused" : "auto off");
+	unsigned boot_frames = 0;
 
 	while (!exit_requested) {
 		now_ms = ms_now();
@@ -1928,6 +1934,9 @@ int main(int argc, char *argv[]) {
 		unsigned bt = now_ms - boot_t0;
 		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		gfx_end();
+		/* developer mode: boot milestones, each line written + closed at once (a power-off keeps them) */
+		if (dev_on && boot_frames < 121 && (++boot_frames == 1 || boot_frames == 30 || boot_frames == 120))
+			logf_("boot: frame %u (%u ms), panel %d", boot_frames, now_ms - boot_t0, panel);
 
 		if (starting && now_ms - start_t0 >= 260) do_launch();
 	}

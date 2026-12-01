@@ -176,3 +176,4 @@ unsigned usb_events(void) {
 	if (sceKernelPollEventFlag(evf, 0xFFFFFFFF, PSP_EVENT_WAITOR | PSP_EVENT_WAITCLEAR, &bits) < 0) return 0;
 	return bits;
 }
+int usb_state_raw(void) { return sceUsbGetState(); }

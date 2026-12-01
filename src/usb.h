@@ -16,6 +16,7 @@ int usb_prepare(void);
 int usb_connect(void);
 void usb_disconnect(void);
 int usb_state(void);              /* sceUsbGetState(), 0 when the drivers are not started */
+int usb_state_raw(void);           /* sceUsbGetState() even before usb_prepare */
 /* events the storage driver posted (sceUsbstorBootRegisterNotify), cleared on read; 0 = none */
 unsigned usb_events(void);
 const char *usb_error(void);
