@@ -45,6 +45,7 @@ typedef struct {
 	int filter;   /* -1 all, else SYS_* */
 	int sort;
 	int badges;   /* settings: show system badges on covers */
+	int usb_auto; /* settings: start "Connect to PC" when the USB cable is plugged in */
 } State;
 void state_defaults(State *st);
 /* Reads state and the per-game played times into lib (lib may be NULL). */

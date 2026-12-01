@@ -14,6 +14,7 @@
 #include <psprtc.h>
 #include <pspiofilemgr.h>
 #include <pspsysmem.h>
+#include <pspmodulemgr.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -24,6 +25,7 @@ void *dev_sctrlArkGetConfig(void *conf);
 int dev_sctrlSEGetVersion(void);
 int dev_sctrlKernelLoadExecVSHWithApitype(int apitype, const char *file, struct SceKernelLoadExecVSHParam *param);
 int dev_kuKernelGetModel(void);
+int dev_kuKernelLoadModule(const char *path, int flags, void *option);
 int dev_infGetVersion(void);
 
 /* one stub block per library (each library's stubs contiguous, see tools/check-imports.py) */
@@ -45,7 +47,7 @@ LIBSTUB(SystemCtrlForUser, 0005,
         "	.word 0x1090A2E1\n	.word 0x5328B431\n	.word 0xB00B1E55\n	.word 0xB47C9D77\n	.word 0x2D10FB28\n",
         STUB(dev_sctrlHENGetVersion) STUB(dev_sctrlHENGetMinorVersion) STUB(dev_sctrlArkGetConfig)
         STUB(dev_sctrlSEGetVersion) STUB(dev_sctrlKernelLoadExecVSHWithApitype));
-LIBSTUB(KUBridge, 0001, "	.word 0x24331850\n", STUB(dev_kuKernelGetModel));
+LIBSTUB(KUBridge, 0002, "	.word 0x24331850\n	.word 0x4C25EA72\n", STUB(dev_kuKernelGetModel) STUB(dev_kuKernelLoadModule));
 LIBSTUB(libinfinityUser, 0001, "	.word 0x0527FEC1\n", STUB(dev_infGetVersion));
 
 unsigned device_stub_words[5][2];
@@ -198,4 +200,17 @@ void device_poll_power(DeviceInfo *d) {
 	if (d->battery_percent < 0 || d->battery_percent > 100) d->battery_percent = -1;
 	d->battery_charging = d->battery_present ? scePowerIsBatteryCharging() > 0 : 0;
 	d->ac_power = scePowerIsPowerOnline() > 0;
+}
+
+/* Loads and starts a firmware kernel module (flash0:/kd/...) for a user-mode EBOOT: kuKernelLoadModule
+ * (KUBridge, PRO/ARK) loads it with kernel rights, else a plain sceKernelLoadModule (works when the CFW
+ * relaxes the check). Already-loaded modules (0x80020139 / 0x8002013C) count as success. */
+int device_load_start_module(const char *path) {
+	int id = -1;
+	if (stub_linked((void *)dev_kuKernelLoadModule)) id = dev_kuKernelLoadModule(path, 0, NULL);
+	if (id < 0 && id != (int)0x80020139 && id != (int)0x8002013C) id = sceKernelLoadModule(path, 0, NULL);
+	if (id == (int)0x80020139 || id == (int)0x8002013C) return 0;
+	if (id < 0) return id;
+	int st = 0, r = sceKernelStartModule(id, 0, NULL, &st, NULL);
+	return r < 0 && r != (int)0x80020139 ? r : 0;
 }

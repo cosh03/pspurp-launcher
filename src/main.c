@@ -19,6 +19,7 @@
 #include "covers.h"
 #include "launch.h"
 #include "device.h"
+#include "usb.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -110,7 +111,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO };
-#define SETTINGS_ROWS 3
+#define SETTINGS_ROWS 5
+enum { SR_BADGES, SR_USB, SR_USB_AUTO, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(0x6DBE45, 255)
 #define C_WARN HEX(0xF2706B, 255)
 
@@ -138,7 +140,26 @@ static char ms_free[80];
 /* launcher.log next to the EBOOT: one line per boot / launch / error (opened and closed each time, so
  * it survives a crash; started fresh when it grows past 32 KB) */
 static char log_path[300];
+/* while the PC owns the Memory Stick (Connect to PC) log lines wait here */
+static int usb_mode;
+static char usb_logbuf[2048];
+static int usb_loglen;
 static void logf_(const char *fmt, ...) {
+	if (usb_mode) {
+		va_list ap;
+		va_start(ap, fmt);
+		int room = (int)sizeof usb_logbuf - usb_loglen - 2;
+		if (room > 16) {
+			int n = snprintf(usb_logbuf + usb_loglen, room, "%lu ", (unsigned long)time(NULL));
+			if (n > 0 && n < room) usb_loglen += n, room -= n;
+			n = vsnprintf(usb_logbuf + usb_loglen, room, fmt, ap);
+			usb_loglen += n < 0 ? 0 : n >= room ? room - 1 : n;
+			usb_logbuf[usb_loglen++] = '\n';
+			usb_logbuf[usb_loglen] = 0;
+		}
+		va_end(ap);
+		return;
+	}
 	FILE *f = fopen(log_path, "a");
 	if (!f) return;
 	time_t t = time(NULL);
@@ -840,27 +861,29 @@ static void draw_panel(void) {
 	} else if (panel == P_SETTINGS) {
 		card(40, 32, 439, 247, acc, a, rise);
 		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 50 + rise), "SETTINGS", col_alpha(C_MUTED, a), ALIGN_LEFT);
-		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Reload library", "System"};
+		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Connect to PC", "Connect when the cable is plugged in",
+		                                          "Reload library", "System"};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 64 + i * 28 + rise;
+			float y = 60 + i * 24 + rise;
 			if (i == panel_row) {
-				gfx_rect(52, y, 376, 26, HEX(0xFFFFFF, (int)(31 * a)));
-				gfx_rect(52, y + 4, 4, 18, with_alpha(acc, a));
+				gfx_rect(52, y, 376, 23, HEX(0xFFFFFF, (int)(31 * a)));
+				gfx_rect(52, y + 3, 4, 17, with_alpha(acc, a));
 			}
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 13), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
-			if (i == 0) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), st.badges ? "On" : "Off", col_alpha(C_MUTED, a), ALIGN_RIGHT);
-			if (i == 2) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 13), device_model_name(dev.model), col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 11.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off")
+			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 11.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
-		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 156 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_mid(FACE_S, 188 + rise), "ABOUT", col_alpha(C_MUTED, a), ALIGN_LEFT);
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
-		char l0[64], l3[64];
-		snprintf(l0, sizeof l0, "PSPURP Launcher %s", PSPURP_VERSION);
+		char l0[96], l3[64];
+		snprintf(l0, sizeof l0, "PSPURP Launcher %s  \xC2\xB7  PSP Ultimate Revival Project", PSPURP_VERSION);
 		snprintf(l3, sizeof l3, "Library  \xC2\xB7  %d game%s, %d system%s", lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
-		const char *lines[4] = {l0, "PSP Ultimate Revival Project", ms_free, l3};
-		for (int i = 0; i < 4; i++) /* name line in M, the rest in S (baselines 182, 199, 216, 233) */
-			if (lines[i][0]) gfx_text(i ? FACE_S : FACE_M, 56, 182 + 17 * i + rise, lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
-		hint(ICON_CIRCLE, 360, 230 + rise, "Close", a);
+		const char *lines[3] = {l0, ms_free, l3};
+		for (int i = 0; i < 3; i++) /* baselines 205, 220, 235 */
+			if (lines[i][0]) gfx_text(FACE_S, 56, 205 + 15 * i + rise, lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+		hint(ICON_CIRCLE, 360, 233 + rise, "Close", a);
 	} else if (panel == P_SYSTEM) {
 		draw_system_panel(a, rise, acc);
 	} else if (panel == P_CONFIRM) {
@@ -993,6 +1016,108 @@ static void start_installer(const StagedItem *it) {
 	open_panel(P_HOWTO, 0);
 }
 
+/* ---------------------------------------------------------------- Connect to PC (USB mass storage) */
+/* While connected the PC owns the Memory Stick: no ms0: access at all (no covers, logs, state, saves checks).
+ * It ends when the PC lets go (eject / power-off: the host connection drops), the cable is pulled, or
+ * Circle (twice while the PC still has it). Then the library is read again and the home screen shows it. */
+static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t;
+static int usb_host_seen, usb_lost, usb_last_st = -1, usb_auto_cable = -1;
+static char usb_why[64];
+
+static void usb_auto_arm(void) {
+	/* starts the drivers (not the storage device) so the cable state can be read; a cable already in
+	 * when this runs does not count: only plugging it in does */
+	if (usb_prepare() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
+	usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+}
+
+static void usb_enter(const char *why) {
+	if (usb_mode) return;
+	logf_("usb: connect (%s), state %03X", why, usb_state());
+	if (lib.count) state_save(&st, &lib, state_path);
+	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
+	covers_shutdown();   /* the cover loader reads ms0: */
+	int r = usb_connect();
+	if (r < 0) {
+		logf_("usb: connect failed: %s", usb_error());
+		covers_init(&lib, lib_dir);
+		snprintf(err_title, sizeof err_title, "Can't connect to PC");
+		snprintf(err_what, sizeof err_what, "USB mode did not start (%s).", usb_error());
+		snprintf(err_path, sizeof err_path, "Use Settings \xE2\x80\xBA USB Connection on the XMB instead.");
+		open_panel(P_ERROR, 0);
+		return;
+	}
+	usb_mode = 1;
+	usb_t0 = usb_poll_t = now_ms;
+	usb_host_seen = usb_lost = 0;
+	usb_warn_t = 0;
+	usb_last_st = -1;
+	usb_loglen = 0;
+	usb_why[0] = 0;
+	logf_("usb: active, state %03X", usb_state());
+}
+
+static void usb_leave(const char *why) {
+	if (!usb_mode) return;
+	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Reading the Memory Stick\xE2\x80\xA6", ""); gfx_end(); }
+	usb_disconnect();
+	logf_("usb: off (%s) after %u s, state %03X%s%s", why, (now_ms - usb_t0) / 1000, usb_state(),
+	      usb_error()[0] ? ", " : "", usb_error());
+	usb_mode = 0;
+	if (usb_loglen) {   /* the lines kept while connected */
+		FILE *f = fopen(log_path, "a");
+		if (f) { fwrite(usb_logbuf, 1, usb_loglen, f); fclose(f); }
+		usb_loglen = 0;
+	}
+	/* everything the PC may have changed: library, covers, device report, staged installers */
+	load_library();
+	covers_init(&lib, lib_dir);
+	refresh_device();
+	save_checked_for = -1;
+	logf_("library %d after USB: %d games, last=%s", lib_status, lib.count, st.last);
+	if (st.usb_auto) usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+}
+
+/* once per frame while connected; returns 1 when it ended */
+static int usb_frame(unsigned pressed) {
+	if (pressed & PSP_CTRL_CIRCLE) {
+		if (!usb_host_seen || (usb_warn_t && now_ms - usb_warn_t < 4000)) { usb_leave("circle"); return 1; }
+		usb_warn_t = now_ms;
+	}
+	if (now_ms - usb_poll_t < 100) return 0;
+	usb_poll_t = now_ms;
+	int s = usb_state();
+	unsigned ev = usb_events();
+	if (s != usb_last_st || ev) logf_("usb: state %03X events %08X", s, ev);
+	usb_last_st = s;
+	if (s & USB_ST_HOST) usb_host_seen = 1;
+	/* two polls in a row, so a bus reset while the PC mounts does not end it */
+	int gone = !(s & USB_ST_CABLE) ? 1 : (usb_host_seen && !(s & USB_ST_HOST)) ? 2 : 0;
+	usb_lost = gone ? usb_lost + 1 : 0;
+	if (usb_lost >= 3) { usb_leave(gone == 1 ? "cable unplugged" : "PC ejected"); return 1; }
+	return 0;
+}
+
+static void draw_usb(void) {
+	draw_background();
+	draw_wordmark(1);
+	/* a plug: two prongs into a body, cable below */
+	unsigned c = 0x4F8EF7;
+	float pulse = usb_host_seen ? 1 : 0.55f + 0.45f * (0.5f + 0.5f * sinf((now_ms - usb_t0) / 300.0f));
+	gfx_rrect(222, 62, 36, 26, 4, with_alpha(c, pulse));
+	gfx_rect(229, 50, 6, 12, with_alpha(c, pulse));
+	gfx_rect(245, 50, 6, 12, with_alpha(c, pulse));
+	gfx_rect(237, 88, 6, 14, with_alpha(c, pulse));
+	gfx_text(FACE_L, 240, baseline_top(FACE_L, 116), "Connected to PC", C_TEXT, ALIGN_CENTER);
+	gfx_text(FACE_M, 240, baseline_top(FACE_M, 146),
+	         usb_host_seen ? "Your PC can sync now." : "Waiting for the PC\xE2\x80\xA6", C_TEXT2, ALIGN_CENTER);
+	const char *l2 = usb_warn_t && now_ms - usb_warn_t < 4000 ? "The PC still has the Memory Stick. Press Circle again to disconnect anyway."
+	               : "When it's done, eject the PSP on the PC. Your games show up here.";
+	gfx_text(FACE_S, 240, baseline_top(FACE_S, 172), l2,
+	         usb_warn_t && now_ms - usb_warn_t < 4000 ? C_WARN : C_MUTED, ALIGN_CENTER);
+	hint(ICON_CIRCLE, 200, 244, "Disconnect", 1);
+}
+
 /* ---------------------------------------------------------------- input */
 typedef struct { unsigned held, pressed; int rep_lr, rep_ud; } Input;
 static unsigned lr_t0, lr_next, ud_next;
@@ -1043,7 +1168,7 @@ static void handle_input(const Input *in) {
 		}
 		if (panel == P_SYSTEM) {
 			if (nsys_actions && in->rep_ud) panel_row = (panel_row + in->rep_ud + nsys_actions) % nsys_actions;
-			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) { open_panel(P_SETTINGS, 2); return; }
+			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) { open_panel(P_SETTINGS, SR_SYSTEM); return; }
 			if (nsys_actions && (in->pressed & PSP_CTRL_CROSS)) {
 				confirm_item = sys_actions[panel_row];
 				refresh_device();    /* battery and charger as they are now */
@@ -1079,17 +1204,28 @@ static void handle_input(const Input *in) {
 			}
 		} else {
 			if (in->pressed & PSP_CTRL_START) close_panel();
-			if (panel_row == 0 && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+			if (panel_row == SR_BADGES && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.badges = !st.badges;
 				state_save(&st, &lib, state_path);
 			}
-			if (panel_row == 1 && (in->pressed & PSP_CTRL_CROSS)) {
+			if (panel_row == SR_USB && (in->pressed & PSP_CTRL_CROSS)) {
+				close_panel();
+				usb_enter("menu");
+				return;
+			}
+			if (panel_row == SR_USB_AUTO && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				st.usb_auto = !st.usb_auto;
+				state_save(&st, &lib, state_path);
+				logf_("usb: auto connect %s", st.usb_auto ? "on" : "off");
+				if (st.usb_auto) usb_auto_arm();
+			}
+			if (panel_row == SR_RELOAD && (in->pressed & PSP_CTRL_CROSS)) {
 				covers_shutdown();
 				load_library();
 				covers_init(&lib, lib_dir);
 				close_panel();
 			}
-			if (panel_row == 2 && (in->pressed & PSP_CTRL_CROSS)) {
+			if (panel_row == SR_SYSTEM && (in->pressed & PSP_CTRL_CROSS)) {
 				refresh_device();
 				open_panel(P_SYSTEM, 0);
 			}
@@ -1155,12 +1291,32 @@ int main(int argc, char *argv[]) {
 	gfx_init();
 	boot_t0 = ms_now();
 
+	if (st.usb_auto) usb_auto_arm();
+
 	while (!exit_requested) {
 		now_ms = ms_now();
-		covers_frame();
 		Input in;
+		if (usb_mode) {
+			read_input(&in);
+			if (!usb_frame(in.pressed)) {
+				gfx_begin(HEX(BG_BOTTOM, 255));
+				draw_usb();
+				gfx_end();
+				continue;
+			}
+			read_input(&in);   /* the Circle that disconnected is not a new press on the home screen */
+			continue;
+		}
+		covers_frame();
 		read_input(&in);
 		handle_input(&in);
+		/* Connect when the cable is plugged in (Settings): the cable going from out to in, on the home screen */
+		if (st.usb_auto && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
+			usb_auto_t = now_ms;
+			int cable = (usb_state() & USB_ST_CABLE) != 0;
+			if (cable && !usb_auto_cable && !panel && !starting) { usb_auto_cable = 1; usb_enter("cable"); continue; }
+			usb_auto_cable = cable;
+		}
 		/* System / confirm screens: battery and charger live, not as they were when the screen opened */
 		if ((panel == P_SYSTEM || panel == P_CONFIRM) && now_ms - power_t0 >= 500) {
 			int was = confirm_item ? battery_ok(confirm_item) : 0;
@@ -1201,6 +1357,8 @@ int main(int argc, char *argv[]) {
 
 		if (starting && now_ms - start_t0 >= 260) do_launch();
 	}
+	if (usb_mode) usb_disconnect();   /* HOME while connected: the stick goes back before anything is written */
+	usb_mode = 0;
 	if (lib.count) state_save(&st, &lib, state_path);
 	logf_("exit (HOME)");
 	covers_shutdown();

@@ -1,0 +1,24 @@
+/* "Connect to PC": USB mass storage from the launcher (the XMB's USB Connection, without leaving PSPURP). MIT. */
+#ifndef PSPURP_USB_H
+#define PSPURP_USB_H
+
+/* sceUsbGetState bits */
+#define USB_ST_ACTIVATED 0x200
+#define USB_ST_CABLE 0x020
+#define USB_ST_HOST 0x002
+
+/* Loads the firmware USB storage modules and starts the bus + storage drivers (once; idempotent).
+ * 0 or an error code; what failed is in usb_error(). */
+int usb_prepare(void);
+/* usb_prepare + activate the storage device (PID 0x1C8). From here until usb_disconnect the PSP must not
+ * touch ms0:. If another USB device was active (PSPLink's usbhostfs, PID 0x1C9) it is deactivated and
+ * brought back by usb_disconnect. */
+int usb_connect(void);
+void usb_disconnect(void);
+int usb_state(void);              /* sceUsbGetState(), 0 when the drivers are not started */
+/* events the storage driver posted (sceUsbstorBootRegisterNotify), cleared on read; 0 = none */
+unsigned usb_events(void);
+const char *usb_error(void);
+int usb_prepared(void);
+
+#endif

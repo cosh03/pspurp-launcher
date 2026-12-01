@@ -88,4 +88,7 @@ void device_poll_power(DeviceInfo *d);
 int device_can_load_exec_apitype(void);
 int device_load_exec_apitype(int apitype, const char *file, const char *key, int *result);
 
+/* load + start a flash0 kernel module from user mode (KUBridge, then plain); 0 or an error code */
+int device_load_start_module(const char *path);
+
 #endif

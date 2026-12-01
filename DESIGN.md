@@ -180,10 +180,10 @@ game's system colour, shadow as above (8 px). Section labels S muted UPPERCASE, 
   Up/Down pick a sort, Cross applies (re-sorts, keeps the same game selected, closes), Circle/Triangle
   close without change. Sort "System" = filter order, then title. Default sort: Recently played, then
   never-played by title.
-- **Settings · About** (Start): same card. Rows full width (52..427): `Show system badges  Off/On`
+- **Settings · About** (Start): same card. Rows full width (52..427), 24 px: `Show system badges  Off/On`, `Connect to PC`, `Connect when the cable is plugged in  Off/On` (section 6),
   (Left/Right/Cross toggles, saved in state.txt), `Reload library` (re-reads index.json, drops cover
-  cache), `System` (opens the System panel). "ABOUT" label at y=156; baselines 182+17k: M `PSPURP Launcher
-  <version>`, then S `PSP Ultimate Revival Project`, `Memory Stick  ·  1.9 GB free of 7.4 GB`,
+  cache), `System` (opens the System panel). "ABOUT" label at y=188; S baselines 205+15k: `PSPURP Launcher
+  <version>  ·  PSP Ultimate Revival Project`, `Memory Stick  ·  1.9 GB free of 7.4 GB`,
   `Library  ·  140 games, 7 systems`.
   `○ Close` at (352,218).
 - **Launch error**: card (40,76)–(439,195): L `Can't start <title>` at (56,92), M `File missing` (or
@@ -277,3 +277,27 @@ the installer only with the charger connected and the battery at `min_battery` (
 re-read on the press. The installer is chain-loaded like a game (argv = its EBOOT only); it asks for its own
 confirmation before writing anything. If it can't be started the error card says to start it from the Game
 menu (`xmb_title`).
+
+## 6. Connect to PC (USB mass storage from the launcher)
+
+Start › `Connect to PC` (Cross) does what the XMB's USB Connection does, without leaving PSPURP (src/usb.c):
+the firmware's storage modules (flash0:/kd/semawm, usbstor, usbstormgr, usbstorms, usbstorboot) are loaded
+with kernel rights through KUBridge `kuKernelLoadModule` (PRO/ARK; plain sceKernelLoadModule as fallback),
+then `sceUsbStart(USBBusDriver)`, `sceUsbStart(USBStor_Driver)`, `sceUsbstorBootSetCapacity(0x800000)` and
+`sceUsbActivate(0x1C8)`. `ms0:` is unassigned while the PC owns the stick and assigned again afterwards
+(fresh FAT mount, so the PSP sees what the PC wrote).
+
+- Full screen "Connected to PC": "Waiting for the PC…" until the host enumerates it, then "Your PC can sync
+  now." Nothing touches ms0: meanwhile: covers stopped, state saved before, launcher.log lines kept in memory
+  and written afterwards.
+- It ends when the PC lets go (the host connection bit drops after having been up: Eject / `udisksctl
+  power-off`), when the cable is pulled, or on Circle (twice within 4 s while the PC still has the stick).
+  Each needs 3 polls in a row (100 ms apart). Then: deactivate, ms0: back, library + covers + device report
+  re-read, home screen on the last game. So the PC app's "sync, then Eject" ends with the new games on screen.
+- `Connect when the cable is plugged in` (state.txt `usb_auto=0|1`, default 0): with it on, the bus and
+  storage drivers are started (not activated) so the cable state can be read; plugging the cable in while the
+  home screen shows (no panel open) connects. A cable already in when the launcher starts does not count.
+- If USB was already active (PSPLink's usbhostfs, PID 0x1C9, developer mode) it is deactivated for the
+  connection and activated again afterwards.
+- Failure (a module or driver refused) → error card "Can't connect to PC" with the step and code, pointing
+  to the XMB's USB Connection.

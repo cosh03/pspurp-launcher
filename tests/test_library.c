@@ -54,13 +54,13 @@ int main(void) {
 	State st;
 	state_defaults(&st);
 	strcpy(st.last, "love1");
-	st.filter = SYS_LOVE; st.sort = SORT_SYSTEM; st.badges = 0;
+	st.filter = SYS_LOVE; st.sort = SORT_SYSTEM; st.badges = 0; st.usb_auto = 1;
 	lib.games[2].played = 5000; lib.games[0].played = 4000;
 	assert(state_save(&st, &lib, "/tmp/pspurp-state-test.txt") == 0);
 	lib.games[2].played = lib.games[0].played = 0;
 	State st2;
 	assert(state_load(&st2, &lib, "/tmp/pspurp-state-test.txt") == 0);
-	assert(!strcmp(st2.last, "love1") && st2.filter == SYS_LOVE && st2.sort == SORT_SYSTEM && st2.badges == 0);
+	assert(!strcmp(st2.last, "love1") && st2.filter == SYS_LOVE && st2.sort == SORT_SYSTEM && st2.badges == 0 && st2.usb_auto == 1);
 	assert(lib.games[2].played == 5000 && lib.games[0].played == 4000);
 	n = library_view(&lib, -1, SORT_RECENT, idx);
 	assert(idx[0] == 2 && idx[1] == 0 && idx[2] == 1);
