@@ -1388,7 +1388,8 @@ static void start_installer(const StagedItem *it) {
 /* While connected the PC owns the Memory Stick: no ms0: access at all (no covers, logs, state, saves checks).
  * It ends when the PC lets go (eject / power-off: the host connection drops), the cable is pulled, or
  * Circle (twice while the PC still has it). Then the library is read again and the home screen shows it. */
-static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t;
+static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t, power_tick_t;
+static int power_locked;
 static int usb_host_seen, usb_lost, usb_last_st = -1, usb_auto_cable = -1;
 static char usb_why[64];
 
@@ -1420,6 +1421,77 @@ static void usb_auto_arm(void) {
 	usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
 }
 
+/* ---- the PC must not rewrite files in the running launcher's own folder during the export ----
+ * PSP/GAME/PSPURP/ holds the running EBOOT (the firmware keeps it open) and its directory; files the PC
+ * rewrote there (EBOOT.PBP, pspurp.json) lost their cluster chains after the session. So the launcher writes
+ * PSP/PSPURP/usb_session.txt before the export; while it exists the PC app puts every file meant for
+ * PSP/GAME/PSPURP/<name> into PSP/PSPURP/pending/<name> instead. After the export (ms0: assigned again) the
+ * launcher moves them into place itself and restarts if its EBOOT changed. */
+#define USB_SESSION "ms0:/PSP/PSPURP/usb_session.txt"
+#define USB_PENDING "ms0:/PSP/PSPURP/pending"
+
+static int usb_session_write(void) {
+	sceIoMkdir("ms0:/PSP/PSPURP", 0777);
+	FILE *f = fopen(USB_SESSION, "w");
+	if (!f) return -1;
+	fprintf(f, "launcher-connect %lu\nwrite PSP/GAME/PSPURP/<file> as PSP/PSPURP/pending/<file>\n", (unsigned long)time(NULL));
+	int ok = fclose(f) == 0;
+	sceIoSync("ms0:", 0);
+	return ok ? 0 : -1;
+}
+
+static int move_file(const char *src, const char *dst) {
+	if (sceIoRename(src, dst) >= 0) return 0;
+	SceUID in = sceIoOpen(src, PSP_O_RDONLY, 0);
+	if (in < 0) return in;
+	SceUID out = sceIoOpen(dst, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+	if (out < 0) { sceIoClose(in); return out; }
+	static char buf[32768];
+	int n, r = 0;
+	while ((n = sceIoRead(in, buf, sizeof buf)) > 0)
+		if (sceIoWrite(out, buf, n) != n) { r = -1; break; }
+	sceIoClose(in);
+	if (sceIoClose(out) < 0) r = -1;
+	if (n < 0) r = n;
+	if (r >= 0) sceIoRemove(src);
+	return r;
+}
+
+/* returns 1 when a new launcher EBOOT was put in place */
+static int usb_apply_pending(void) {
+	int new_eboot = 0;
+	SceUID d = sceIoDopen(USB_PENDING);
+	if (d >= 0) {
+		SceIoDirent e;
+		char names[16][64];
+		int n = 0;
+		memset(&e, 0, sizeof e);
+		while (n < 16 && sceIoDread(d, &e) > 0) {
+			if (!FIO_S_ISDIR(e.d_stat.st_mode) && e.d_name[0] != '.' && strlen(e.d_name) < 64) snprintf(names[n++], 64, "%s", e.d_name);
+			memset(&e, 0, sizeof e);
+		}
+		sceIoDclose(d);
+		for (int i = 0; i < n; i++) {
+			char src[200], dst[340], old[350];
+			snprintf(src, sizeof src, USB_PENDING "/%s", names[i]);
+			snprintf(dst, sizeof dst, "%s/%s", own_dir, names[i]);
+			int eb = !strcasecmp(names[i], "EBOOT.PBP");
+			if (eb) {   /* the running one is kept as EBOOT.PBP.old (renamed, its clusters untouched) */
+				snprintf(old, sizeof old, "%s.old", dst);
+				sceIoRemove(old);
+				sceIoRename(dst, old);
+			} else sceIoRemove(dst);
+			int r = move_file(src, dst);
+			logf_("usb: pending %s -> %s: %d", names[i], dst, r);
+			if (eb && r >= 0) new_eboot = 1;
+		}
+		sceIoRmdir(USB_PENDING);
+	}
+	sceIoRemove(USB_SESSION);
+	sceIoSync("ms0:", 0);
+	return new_eboot;
+}
+
 static void usb_enter(const char *why) {
 	if (usb_mode) return;
 	if (!usb_allowed()) { logf_("usb: connect (%s) refused: paused (no usb_storage=1 in dev.txt)", why); usb_paused_panel(); return; }
@@ -1428,8 +1500,16 @@ static void usb_enter(const char *why) {
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
 	covers_shutdown();   /* the cover loader reads ms0: */
 	saves_quiesce();     /* so does the saves lookup thread */
+	if (usb_session_write() < 0) logf_("usb: could not write %s", USB_SESSION);
 	int r = usb_connect();
+	if (r >= 0) {
+		/* no sleep while the PC owns the stick: power switch and auto sleep (ticked in the loop) */
+		int pl = scePowerLock(0);
+		power_locked = pl >= 0;
+		logf_("usb: power lock %08X", (unsigned)pl);
+	}
 	if (r < 0) {
+		sceIoRemove(USB_SESSION);
 		logf_("usb: connect failed: %s [%s]", usb_error(), usb_trace());
 		covers_init(&lib, lib_dir);
 		snprintf(err_title, sizeof err_title, "Can't connect to PC");
@@ -1467,6 +1547,7 @@ static void usb_leave(const char *why) {
 	if (!usb_mode) return;
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Finishing\xE2\x80\xA6", "Reading the Memory Stick"); gfx_end(); }
 	usb_disconnect();
+	if (power_locked) { scePowerUnlock(0); power_locked = 0; }
 	logf_("usb: off (%s) after %u s, state %03X [%s]%s%s", why, (now_ms - usb_t0) / 1000, usb_state(), usb_trace(),
 	      usb_error()[0] ? ", " : "", usb_error());
 	if (usb_ms_lost()) {
@@ -1483,6 +1564,15 @@ static void usb_leave(const char *why) {
 		FILE *f = fopen(log_path, "a");
 		if (f) { fwrite(usb_logbuf, 1, usb_loglen, f); fclose(f); }
 		usb_loglen = 0;
+	}
+	if (usb_apply_pending()) {
+		/* the PC updated the launcher: start the new one (state is saved; it comes back on the same game) */
+		logf_("usb: new launcher EBOOT, restarting");
+		if (lib.count) state_save(&st, &lib, state_path);
+		const char *av[2] = {own_eboot, "pspurp-return=update"};
+		char err[200];
+		launch_eboot(own_dir, own_eboot, av, 2, err, sizeof err);
+		logf_("usb: restart failed: %s", err);
 	}
 	/* everything the PC may have changed: library, covers, device report, staged installers */
 	load_library();
@@ -1550,6 +1640,7 @@ static void draw_usb(void) {
 	char fit[200];
 	gfx_text(FACE_S, 240, baseline_top(FACE_S, iy + 104), text_fit(FACE_S, l2, pw - 24, fit, sizeof fit),
 	         warn ? C_WARN : C_MUTED, ALIGN_CENTER);
+	gfx_text(FACE_S, 240, baseline_top(FACE_S, iy + 120), "Sleep is blocked while connected.", C_MUTED, ALIGN_CENTER);
 	float hw = 19 + text_width(FACE_S, "Disconnect");
 	hint(ICON_CIRCLE, (int)(240 - hw / 2), 254, "Disconnect", 1);
 }
@@ -1872,6 +1963,15 @@ int main(int argc, char *argv[]) {
 	if (!path_exists(DEBUG_DIR "/players.txt")) players_txt_write();
 	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
 	saves_start();
+	if (path_exists(USB_SESSION) || path_exists(USB_PENDING)) {   /* a session that ended without the launcher (HOME, power) */
+		logf_("usb: leftover session marker / pending files at start");
+		if (usb_apply_pending()) {
+			const char *av[2] = {own_eboot, "pspurp-return=update"};
+			char err[200];
+			launch_eboot(own_dir, own_eboot, av, 2, err, sizeof err);
+			logf_("usb: restart failed: %s", err);
+		}
+	}
 	sync_check();   /* a sync through a card reader: the summary at the next start */
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
@@ -1881,6 +1981,8 @@ int main(int argc, char *argv[]) {
 	while (!exit_requested) {
 		now_ms = ms_now();
 		Input in;
+		/* connected (USB storage, or PSPLink in developer mode): no auto sleep */
+		if ((usb_mode || devlink_loaded()) && now_ms - power_tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_ALL); power_tick_t = now_ms; }
 		if (usb_mode) {
 			read_input(&in);
 			if (!usb_frame(in.pressed)) {
@@ -1976,6 +2078,7 @@ int main(int argc, char *argv[]) {
 		if (starting && now_ms - start_t0 >= 260) do_launch();
 	}
 	if (usb_mode) usb_disconnect();   /* HOME while connected: the stick goes back before anything is written */
+	if (power_locked) { scePowerUnlock(0); power_locked = 0; }
 	usb_mode = 0;
 	if (lib.count) state_save(&st, &lib, state_path);
 	logf_("exit (HOME)");
