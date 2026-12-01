@@ -1,6 +1,6 @@
 # PSPURP launcher (pspdev: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
 TARGET = pspurp
-OBJS = src/main.o src/sfx.o src/sfx_synth.o src/gfx.o src/library.o src/json.o src/covers.o src/launch.o src/device_info.o src/device_psp.o src/usb.o src/devlink.o src/pspurp_remote.o \
+OBJS = src/main.o src/syncsum.o src/sfx.o src/sfx_synth.o src/gfx.o src/library.o src/json.o src/covers.o src/launch.o src/device_info.o src/device_psp.o src/usb.o src/devlink.o src/pspurp_remote.o \
        third_party/lodepng/lodepng.o
 
 INCDIR = third_party/lodepng

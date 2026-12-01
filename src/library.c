@@ -174,6 +174,7 @@ int library_view(const Library *lib, int filter, int sort, int *out) {
  *   badges=<0|1>
  *   usb_auto=<0|1>              (default 1; files before stver=2 had 0 as the old default -> becomes 1)
  *   sounds=<0|1>                (default 1)   grid=<0|1>   (home layout, default 0)
+ *   sync_stamp=<stamp>          (last_sync.json already shown after a sync)
  *   debug=<0|1>                 (Detailed logs, default 0: ms0:/PSP/PSPURP/debug.txt)
  *   stver=2                     (state version: from 2 on, a saved usb_auto=0 is the user's own choice)
  *   played=<id> <unix time>     (one line per game) */
@@ -209,6 +210,7 @@ int state_load(State *st, Library *lib, const char *path) {
 		else if (!strcmp(line, "sounds")) st->sounds = atoi(v) != 0;
 		else if (!strcmp(line, "grid")) st->grid = atoi(v) != 0;
 		else if (!strcmp(line, "debug")) st->debug = atoi(v) != 0;
+		else if (!strcmp(line, "sync_stamp")) snprintf(st->sync_stamp, sizeof st->sync_stamp, "%s", v);
 		else if (!strcmp(line, "played") && lib) {
 			char id[40];
 			unsigned tm = 0;
@@ -225,8 +227,8 @@ int state_load(State *st, Library *lib, const char *path) {
 int state_save(const State *st, const Library *lib, const char *path) {
 	FILE *f = fopen(path, "w");
 	if (!f) return -1;
-	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\nsounds=%d\ngrid=%d\ndebug=%d\n", st->last, st->filter,
-	        st->sort, st->badges, st->usb_auto, st->sounds, st->grid, st->debug);
+	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\nsounds=%d\ngrid=%d\ndebug=%d\nsync_stamp=%s\n", st->last,
+	        st->filter, st->sort, st->badges, st->usb_auto, st->sounds, st->grid, st->debug, st->sync_stamp);
 	if (lib)
 		for (int i = 0; i < lib->count; i++)
 			if (lib->games[i].played) fprintf(f, "played=%s %u\n", lib->games[i].id, lib->games[i].played);

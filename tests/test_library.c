@@ -1,5 +1,6 @@
 /* Host test (gcc): index.json parsing, views, state round trip. Run: tests/run.sh */
 #include "../src/library.h"
+#include "../src/syncsum.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -109,6 +110,23 @@ int main(void) {
 	library_free(&L2);
 	free(big);
 	library_free(&lib);
+	/* last_sync.json summary */
+	{
+		const char *j = "{\"version\":1,\"stamp\":\"1764600000123-ab12\",\"time\":1764600000,"
+		                "\"added\":[\"Dank Tomb\"],\"updated\":[\"Yume Nikki\",\"Ib\",\"Ako\"],\"removed\":[\"ALIVE\"],"
+		                "\"imported\":[],\"saves_backed_up\":2,\"saves_pushed\":0,\"problems\":[],"
+		                "\"free_before_mb\":512,\"free_after_mb\":410,\"notes\":[\"Launcher updated\"]}";
+		SyncSummary sm;
+		assert(syncsum_parse(j, (int)strlen(j), &sm) == 0);
+		assert(!strcmp(sm.stamp, "1764600000123-ab12") && sm.added == 1 && sm.updated == 3 && sm.removed == 1);
+		assert(sm.saves_backed_up == 2 && sm.free_after_mb == 410 && sm.nlines == 6);
+		assert(strstr(sm.headline, "3 updated") && strstr(sm.headline, "Dank Tomb added") && strstr(sm.headline, "ALIVE removed"));
+		assert(strstr(sm.headline, "saves backed up") && strstr(sm.headline, "0.4 GB free"));
+		const char *bad = "{\"added\":[]}";
+		assert(syncsum_parse(bad, (int)strlen(bad), &sm) < 0);
+		const char *nul = "{\"stamp\":\"x\",\"free_after_mb\":null}";
+		assert(syncsum_parse(nul, (int)strlen(nul), &sm) == 0 && sm.free_after_mb == -1 && !strcmp(sm.headline, "Synced"));
+	}
 	printf("test_library: ok\n");
 	return 0;
 }

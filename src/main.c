@@ -24,6 +24,7 @@
 #include "pspurp_remote.h"
 #include "theme.h"
 #include "sfx.h"
+#include "syncsum.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -118,7 +119,7 @@ static int old_filter;
 static unsigned filt_t0;
 static int filt_anim;
 
-enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO };
+enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO, P_SYNC };
 #define SETTINGS_ROWS 8
 enum { SR_BADGES, SR_SOUNDS, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
@@ -136,6 +137,8 @@ static unsigned panel_t0;
 static unsigned power_t0;   /* last device_poll_power */
 static char err_title[160], err_what[80], err_path[300];
 static int dev_on;   /* developer mode as set (dev.txt); see dev_start for the cable rules */
+static SyncSummary sync_sum;   /* P_SYNC: the last sync's report */
+static int sync_scroll, sync_touched;
 static unsigned badge_t0;   /* badges toggled: fade */
 static float badge_vis;     /* 0..1, follows st.badges */
 static unsigned grid_t0;    /* layout switch (Square) */
@@ -1149,6 +1152,55 @@ static void draw_panel(void) {
 		draw_confirm_panel(a, rise, acc);
 	} else if (panel == P_HOWTO) {
 		draw_howto_panel(a, rise);
+	} else if (panel == P_SYNC) {
+		/* post-sync summary: headline (wrapped to 2 lines), then a short scrollable list of titles */
+		const SyncSummary *sm = &sync_sum;
+		card(40, 40, 439, 231, sm->problems ? TH_ERROR : TH_EDGE, a, rise);
+		section(56, 57 + rise, sm->problems ? "SYNCED WITH PROBLEMS" : "SYNCED", a);
+		hint(ICON_CIRCLE, 368, 57 + rise, "OK", a);
+		/* headline minus its first word, split at a " · " so it fits 368 px per line */
+		const char *hb = strstr(sm->headline, "\xC2\xB7");
+		char l1[200] = "", l2[200] = "";
+		if (hb) {
+			hb += 3;
+			while (*hb == ' ') hb++;
+			snprintf(l1, sizeof l1, "%s", hb);
+			while (text_width(FACE_M, l1) > 368) {
+				char *cut = NULL, *p = l1;
+				while ((p = strstr(p, " \xC2\xB7 "))) { cut = p; p += 3; }
+				if (!cut) break;
+				char tail[200];
+				snprintf(tail, sizeof tail, "%s%s%s", cut + 4, l2[0] ? " \xC2\xB7 " : "", l2);
+				snprintf(l2, sizeof l2, "%s", tail);
+				*cut = 0;
+			}
+		} else snprintf(l1, sizeof l1, "Nothing changed");
+		text_sh(FACE_M, 56, baseline_top(FACE_M, 70 + rise), text_fit(FACE_M, l1, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+		if (l2[0]) text_sh(FACE_M, 56, baseline_top(FACE_M, 87 + rise), text_fit(FACE_M, l2, 368, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+		gfx_rect(56, 108 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
+		static const char *MARK[] = {"+", "~", "\xE2\x80\x93", "\xC2\xBB", "!", "\xC2\xB7"};
+		static const char *KIND[] = {"added", "updated", "removed", "to PC", "problem", ""};
+		const unsigned KC[] = {TH_OK, TH_ACCENT, TH_WARN, TH_TEXT2, TH_ERROR, TH_DIM};
+		const int VIS = 6;
+		for (int i = 0; i < VIS && sync_scroll + i < sm->nlines; i++) {
+			int li = sync_scroll + i, k = sm->line[li].kind;
+			float y = baseline_top(FACE_S, 114 + i * 17 + rise);
+			gfx_text(FACE_S, 60, y, MARK[k], with_alpha(KC[k], a), ALIGN_LEFT);
+			gfx_text(FACE_S, 74, y, text_fit(FACE_S, sm->line[li].text, 280, fit, sizeof fit), col_alpha(k == SL_NOTE ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+			gfx_text(FACE_S, 420, y, KIND[k], with_alpha(KC[k], a), ALIGN_RIGHT);
+		}
+		if (!sm->nlines) gfx_text(FACE_S, 60, baseline_top(FACE_S, 114 + rise), "No games changed.", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		if (sm->nlines > VIS) {   /* pixel scrollbar */
+			int th = 100, tw = 3, x = 428, y0 = 114 + (int)rise;
+			gfx_rect(x, y0, tw, th, HEX(TH_SEL, (int)(255 * a)));
+			int kh = th * VIS / sm->nlines, ky = y0 + (th - kh) * sync_scroll / (sm->nlines - VIS);
+			gfx_rect(x, ky, tw, kh, col_alpha(C_ACCENT, a));
+		}
+		/* auto-close countdown: a thin bar that empties over 4 s, until a scroll stops it */
+		if (!sync_touched && !panel_closing) {
+			float left = 1 - clamp01((now_ms - panel_t0) / 4000.0f);
+			gfx_rect(42, 229 + rise, (int)(396 * left), 1, col_alpha(C_ACCENT, a));
+		}
 	} else if (panel == P_ERROR) {
 		card(40, 76, 439, 195, TH_ERROR, a, rise);
 		gfx_rrect(56, 89 + rise, 14, 14, 3, col_alpha(C_WARN, a));
@@ -1324,9 +1376,24 @@ static void usb_enter(const char *why) {
 	logf_("usb: active, state %03X [%s]", usb_state(), usb_trace());
 }
 
+/* last_sync.json (PC app, last step of every sync): shown once per stamp, after USB or at start-up */
+static void sync_check(void) {
+	SyncSummary *sm = &sync_sum;
+	int r = syncsum_load(SYNCSUM_PATH, sm);
+	if (r < 0) { if (r == -2) logf_("sync: last_sync.json unreadable"); return; }
+	if (!strcmp(sm->stamp, st.sync_stamp)) return;
+	logf_("sync: summary %s: %s", sm->stamp, sm->headline);
+	snprintf(st.sync_stamp, sizeof st.sync_stamp, "%s", sm->stamp);
+	state_save(&st, &lib, state_path);
+	sync_scroll = sync_touched = 0;
+	now_ms = ms_now();   /* at start-up the frame clock has not run yet: the 4 s start now */
+	open_panel(P_SYNC, 0);
+	sfx_play(sm->problems ? SFX_ERROR : SFX_CONNECT);
+}
+
 static void usb_leave(const char *why) {
 	if (!usb_mode) return;
-	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Reading the Memory Stick\xE2\x80\xA6", ""); gfx_end(); }
+	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Finishing\xE2\x80\xA6", "Reading the Memory Stick"); gfx_end(); }
 	usb_disconnect();
 	logf_("usb: off (%s) after %u s, state %03X [%s]%s%s", why, (now_ms - usb_t0) / 1000, usb_state(), usb_trace(),
 	      usb_error()[0] ? ", " : "", usb_error());
@@ -1343,6 +1410,7 @@ static void usb_leave(const char *why) {
 	save_checked_for = -1;
 	logf_("library %d after USB: %d games, last=%s", lib_status, lib.count, st.last);
 	if (st.usb_auto) usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+	sync_check();
 }
 
 /* once per frame while connected; returns 1 when it ended */
@@ -1385,8 +1453,16 @@ static void draw_usb(void) {
 	gfx_rect(245, iy, 6, 10, with_alpha(c, pulse));
 	gfx_rect(237, iy + 36, 6, 10, with_alpha(c, pulse));
 	text_sh(FACE_L, 240, baseline_top(FACE_L, iy + 56), "Connected to PC", C_TEXT, ALIGN_CENTER);
-	gfx_text(FACE_M, 240, baseline_top(FACE_M, iy + 80),
-	         usb_host_seen ? "Your PC can sync now." : "Waiting for the PC\xE2\x80\xA6", C_TEXT2, ALIGN_CENTER);
+	/* the PSP can't see the PC's reads/writes (usbstor reports no activity: state stays 222, no events),
+	 * so the connected state gets a gentle "ready" animation instead of a fake progress: three pixel
+	 * dots stepping after the status line */
+	const char *stl = usb_host_seen ? "Your PC can sync now" : "Waiting for the PC";
+	float sw = text_width(FACE_M, stl), sx = (int)(240 - (sw + 24) / 2);
+	gfx_text(FACE_M, sx, baseline_top(FACE_M, iy + 80), stl, usb_host_seen ? C_TEXT : C_TEXT2, ALIGN_LEFT);
+	for (int i = 0; i < 3; i++) {
+		int on = (int)((now_ms - usb_t0) / (usb_host_seen ? 400 : 250)) % 4 == i;
+		gfx_rect(sx + sw + 5 + i * 7, iy + 89, 3, 3, on ? C_ACCENT : HEX(TH_SEL, 255));
+	}
 	int warn = usb_warn_t && now_ms - usb_warn_t < 4000;
 	const char *l2 = warn ? "The PC still has the Memory Stick. Press Circle again to leave anyway."
 	                      : "When it's done, eject the PSP on the PC. Your games show up here.";
@@ -1519,6 +1595,14 @@ static void handle_input(const Input *in) {
 	if (panel && !panel_closing) {
 		if (panel == P_ERROR) {
 			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) close_panel();
+			return;
+		}
+		if (panel == P_SYNC) {
+			if (in->rep_ud) {
+				int mx = sync_sum.nlines > 6 ? sync_sum.nlines - 6 : 0, s2 = sync_scroll + in->rep_ud;
+				sync_touched = 1;
+				if (s2 >= 0 && s2 <= mx && s2 != sync_scroll) { sync_scroll = s2; sfx_play(SFX_MOVE); }
+			} else if (in->pressed & ~(PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) close_panel();
 			return;
 		}
 		if (panel == P_SYSTEM) {
@@ -1694,6 +1778,7 @@ int main(int argc, char *argv[]) {
 	dbg_file = path_exists(DEBUG_FLAG);
 	dbg_sync(dev_on);
 	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
+	sync_check();   /* a sync through a card reader: the summary at the next start */
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
 
@@ -1732,6 +1817,7 @@ int main(int argc, char *argv[]) {
 				logf_("power: battery %d, ac %d, charging %d -> %s", dev.battery_percent, dev.ac_power,
 				      dev.battery_charging, was ? "not ready" : "ready");
 		}
+		if (panel == P_SYNC && !panel_closing && !sync_touched && now_ms - panel_t0 >= 4000) close_panel();
 		if (panel && panel_closing && now_ms - panel_t0 >= 120) panel = panel_closing = 0;
 
 		/* covers: selected first, then outwards to +-3 */
