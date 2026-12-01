@@ -1366,26 +1366,35 @@ static int usb_frame(unsigned pressed) {
 	return 0;
 }
 
+/* Connected to PC: one framed panel centred in the band between the top bar (y 49) and the footer
+ * (y 236), like the other themed screens: plug icon, title, status, help line; hint centred in the footer */
 static void draw_usb(void) {
 	draw_background();
 	draw_wordmark(1);
-	/* a plug: two prongs into a body, cable below */
+	const int px = 24, pw = 432, ph = 150, py = 49 + (236 - 49 - ph) / 2;   /* 67..216 */
+	gfx_frame(px, py, pw, ph, 2, C_EDGE, C_PANEL, 4, HEX(TH_SHADOW, 170));
+	gfx_rect(px + 2, py + 2, pw - 4, 1, HEX(TH_SEL, 255));
+	/* a plug: two prongs into a body, cable below (46 px tall, 1 px hard shadow) */
 	unsigned c = TH_ACCENT;
 	float pulse = usb_host_seen ? 1 : 0.55f + 0.45f * (0.5f + 0.5f * sinf((now_ms - usb_t0) / 300.0f));
 	pulse = (int)(pulse * 4 + 0.5f) / 4.0f;   /* stepped, like a pixel-art blink */
-	gfx_rect(225, 65, 36, 26, HEX(TH_SHADOW, 255));
-	gfx_rrect(222, 62, 36, 26, 4, with_alpha(c, pulse));
-	gfx_rect(229, 50, 6, 12, with_alpha(c, pulse));
-	gfx_rect(245, 50, 6, 12, with_alpha(c, pulse));
-	gfx_rect(237, 88, 6, 14, with_alpha(c, pulse));
-	text_sh(FACE_L, 240, baseline_top(FACE_L, 116), "Connected to PC", C_TEXT, ALIGN_CENTER);
-	gfx_text(FACE_M, 240, baseline_top(FACE_M, 146),
+	int iy = py + 17;   /* 17 px above the prongs, ~17 px under the help line */
+	gfx_rect(225, iy + 13, 32, 24, HEX(TH_SHADOW, 255));
+	gfx_rrect(222, iy + 10, 36, 26, 4, with_alpha(c, pulse));
+	gfx_rect(229, iy, 6, 10, with_alpha(c, pulse));
+	gfx_rect(245, iy, 6, 10, with_alpha(c, pulse));
+	gfx_rect(237, iy + 36, 6, 10, with_alpha(c, pulse));
+	text_sh(FACE_L, 240, baseline_top(FACE_L, iy + 56), "Connected to PC", C_TEXT, ALIGN_CENTER);
+	gfx_text(FACE_M, 240, baseline_top(FACE_M, iy + 80),
 	         usb_host_seen ? "Your PC can sync now." : "Waiting for the PC\xE2\x80\xA6", C_TEXT2, ALIGN_CENTER);
-	const char *l2 = usb_warn_t && now_ms - usb_warn_t < 4000 ? "The PC still has the Memory Stick. Press Circle again to disconnect anyway."
-	               : "When it's done, eject the PSP on the PC. Your games show up here.";
-	gfx_text(FACE_S, 240, baseline_top(FACE_S, 172), l2,
-	         usb_warn_t && now_ms - usb_warn_t < 4000 ? C_WARN : C_MUTED, ALIGN_CENTER);
-	hint(ICON_CIRCLE, 200, 254, "Disconnect", 1);
+	int warn = usb_warn_t && now_ms - usb_warn_t < 4000;
+	const char *l2 = warn ? "The PC still has the Memory Stick. Press Circle again to leave anyway."
+	                      : "When it's done, eject the PSP on the PC. Your games show up here.";
+	char fit[200];
+	gfx_text(FACE_S, 240, baseline_top(FACE_S, iy + 104), text_fit(FACE_S, l2, pw - 24, fit, sizeof fit),
+	         warn ? C_WARN : C_MUTED, ALIGN_CENTER);
+	float hw = 19 + text_width(FACE_S, "Disconnect");
+	hint(ICON_CIRCLE, (int)(240 - hw / 2), 254, "Disconnect", 1);
 }
 
 /* ---------------------------------------------------------------- developer "PC control" mode */
@@ -1747,7 +1756,11 @@ int main(int argc, char *argv[]) {
 		else if (!lib.count)
 			draw_message("No games yet", "Add games with PSPURP on your computer");
 		else
+#ifdef PSPURP_USB_SCREEN_TEST   /* PPSSPP has no USB storage: render the Connected to PC screen instead */
+			draw_usb();
+#else
 			draw_home();
+#endif
 		if (panel) draw_panel();
 		draw_toast();
 		if (devlink_loaded() && dev_on) draw_dev_badge();
