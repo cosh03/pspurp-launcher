@@ -18,7 +18,7 @@ Discs (radius 2..16) are used for rounded rectangles. Runs on the PC (Pillow), n
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
-EXTRAS = [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026]
+EXTRAS = [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x2039, 0x203A]
 CODEPOINTS = list(range(32, 256)) + EXTRAS
 DISCS = list(range(2, 17))
 ATLAS_W = 512
