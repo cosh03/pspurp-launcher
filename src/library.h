@@ -49,6 +49,7 @@ typedef struct {
 	int sounds;   /* settings: interface sounds (default 1) */
 	int grid;     /* home layout: 0 covers row, 1 two-row grid (Square) */
 	char sync_stamp[48]; /* stamp of the last_sync.json already shown */
+	int p8_primary; /* settings: PICO-8 buttons: 0 match symbols (Cross = X), 1 Cross = O */
 	int debug;    /* settings: Detailed logs (the user's choice; developer mode forces it on) */
 } State;
 void state_defaults(State *st);

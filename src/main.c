@@ -120,8 +120,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO, P_SYNC };
-#define SETTINGS_ROWS 8
-enum { SR_BADGES, SR_SOUNDS, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
+#define SETTINGS_ROWS 9
+enum { SR_BADGES, SR_SOUNDS, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -216,6 +216,17 @@ static void dbg_sync(int dev) {
 			if (sceIoRename(DEBUG_DIR "/debug.tmp", DEBUG_FLAG) >= 0) dbg_file = 1;
 		}
 	} else if (sceIoRemove(DEBUG_FLAG) >= 0 || !path_exists(DEBUG_FLAG)) dbg_file = 0;
+}
+/* Player settings for the players (they read it at start): ms0:/PSP/PSPURP/players.txt, key=value lines,
+ * written as a temp file + rename. pico8_buttons=match (Cross = PICO-8 X) | primary (Cross = PICO-8 O). */
+static void players_txt_write(void) {
+	sceIoMkdir(DEBUG_DIR, 0777);
+	FILE *f = fopen(DEBUG_DIR "/players.tmp", "w");
+	if (!f) return;
+	fprintf(f, "# PSPURP player settings (written by the launcher)\npico8_buttons=%s\n", st.p8_primary ? "primary" : "match");
+	fclose(f);
+	sceIoRemove(DEBUG_DIR "/players.txt");
+	sceIoRename(DEBUG_DIR "/players.tmp", DEBUG_DIR "/players.txt");
 }
 #define dbg_(...) do { if (dbg_file) logf_(__VA_ARGS__); } while (0)
 
@@ -1146,13 +1157,16 @@ static void draw_panel(void) {
 	} else if (panel == P_SETTINGS) {
 		card(40, 32, 439, 247, acc, a, rise);
 		section(56, 50 + rise, "SETTINGS", a);
+		gfx_text(FACE_I, 56 + text_width(FACE_D, "SETTINGS") + 8, baseline_mid(FACE_I, 50 + rise), "v" PSPURP_VERSION, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
-		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Connect to PC",
+		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "PICO-8 buttons", "Connect to PC",
 		                                          "Connect when the cable is plugged in", "Developer mode (PC control)",
 		                                          "Detailed logs", "Reload library", "System"};
-		static const char *HELP[SETTINGS_ROWS] = {
+		const char *HELP[SETTINGS_ROWS] = {
 			"System name on each cover.",
 			"Soft blips when you move, choose and go back.",
+			st.p8_primary ? "Cross = PICO-8 O (primary), Circle = PICO-8 X."
+			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
 			"USB storage now, for syncing with PSPURP on the PC.",
 			"Cable in starts Connect to PC (not in developer mode).",
 			"Cable = PC control (PSPLink). Toggle: hold L+R+Select.",
@@ -1161,27 +1175,26 @@ static void draw_panel(void) {
 			"Model, firmware, CFW, battery, CFW installers.",
 		};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 58 + i * 17 + rise;
-			if (i == panel_row) sel_row(52, y, 376, 16, a);
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 8), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			float y = 58 + i * 16 + rise;
+			if (i == panel_row) sel_row(52, y, 376, 15, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 7.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
 			              : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
 			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
+			              : i == SR_P8BTN ? (st.p8_primary ? "Primary on Cross" : "Match symbols")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 8), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 7.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
 		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
-			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 200 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
+			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 210 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
 			         col_alpha(C_ACCENT, a), ALIGN_LEFT);
-		gfx_rect(56, 209 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
+		gfx_rect(56, 219 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
-		char l0[96], l3[160];
-		snprintf(l0, sizeof l0, "PSPURP Launcher %s  \xC2\xB7  PSP Ultimate Revival Project", PSPURP_VERSION);
+		char l3[160];
 		snprintf(l3, sizeof l3, "%s%s%d game%s, %d system%s", ms_free, ms_free[0] ? "  \xC2\xB7  " : "Library  \xC2\xB7  ",
 		         lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
-		gfx_text(FACE_S, 56, 224 + rise, l0, col_alpha(C_TEXT2, a), ALIGN_LEFT);
-		gfx_text(FACE_S, 56, 239 + rise, text_fit(FACE_S, l3, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, 236 + rise, text_fit(FACE_S, l3, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
 	} else if (panel == P_SYSTEM) {
 		draw_system_panel(a, rise, acc);
 	} else if (panel == P_CONFIRM) {
@@ -1721,6 +1734,13 @@ static void handle_input(const Input *in) {
 				sfx_play(SFX_TOGGLE);
 				state_save(&st, &lib, state_path);
 			}
+			if (panel_row == SR_P8BTN && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				st.p8_primary = !st.p8_primary;
+				players_txt_write();
+				sfx_play(SFX_TOGGLE);
+				logf_("settings: pico8 buttons %s", st.p8_primary ? "primary" : "match");
+				state_save(&st, &lib, state_path);
+			}
 			if (panel_row == SR_SOUNDS && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.sounds = !st.sounds;
 				sfx_enable(st.sounds);
@@ -1849,6 +1869,7 @@ int main(int argc, char *argv[]) {
 	dbg_user = st.debug;
 	dbg_file = path_exists(DEBUG_FLAG);
 	dbg_sync(dev_on);
+	if (!path_exists(DEBUG_DIR "/players.txt")) players_txt_write();
 	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
 	saves_start();
 	sync_check();   /* a sync through a card reader: the summary at the next start */

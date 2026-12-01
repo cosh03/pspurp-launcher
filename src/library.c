@@ -210,6 +210,7 @@ int state_load(State *st, Library *lib, const char *path) {
 		else if (!strcmp(line, "sounds")) st->sounds = atoi(v) != 0;
 		else if (!strcmp(line, "grid")) st->grid = atoi(v) != 0;
 		else if (!strcmp(line, "debug")) st->debug = atoi(v) != 0;
+		else if (!strcmp(line, "p8_primary")) st->p8_primary = atoi(v) != 0;
 		else if (!strcmp(line, "sync_stamp")) snprintf(st->sync_stamp, sizeof st->sync_stamp, "%s", v);
 		else if (!strcmp(line, "played") && lib) {
 			char id[40];
@@ -227,8 +228,9 @@ int state_load(State *st, Library *lib, const char *path) {
 int state_save(const State *st, const Library *lib, const char *path) {
 	FILE *f = fopen(path, "w");
 	if (!f) return -1;
-	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\nsounds=%d\ngrid=%d\ndebug=%d\nsync_stamp=%s\n", st->last,
-	        st->filter, st->sort, st->badges, st->usb_auto, st->sounds, st->grid, st->debug, st->sync_stamp);
+	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\nsounds=%d\ngrid=%d\ndebug=%d\nsync_stamp=%s\np8_primary=%d\n",
+	        st->last, st->filter, st->sort, st->badges, st->usb_auto, st->sounds, st->grid, st->debug, st->sync_stamp,
+	        st->p8_primary);
 	if (lib)
 		for (int i = 0; i < lib->count; i++)
 			if (lib->games[i].played) fprintf(f, "played=%s %u\n", lib->games[i].id, lib->games[i].played);
