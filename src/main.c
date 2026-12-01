@@ -357,6 +357,9 @@ static void date_text(unsigned t, char *out, int len) {
 }
 
 /* ---------------------------------------------------------------- drawing */
+/* top-bar space the developer-mode badge may use (draw_home narrows it around the pill and counter) */
+static float hud_left, hud_right;
+
 /* text with a 1 px hard pixel shadow (down-right), as in the HOME menu */
 static float text_sh(int face, float x, float y, const char *s, uint32_t c, int align) {
 	gfx_text(face, x + 1, y + 1, s, HEX(TH_SHADOW, (int)((c >> 24) * 0.85f)), align);
@@ -366,6 +369,21 @@ static float text_sh(int face, float x, float y, const char *s, uint32_t c, int 
 /* pixel section label (8x8 display font, accent) */
 static void section(float x, float mid, const char *label, float a) {
 	text_sh(FACE_D, x, baseline_mid(FACE_D, mid), label, col_alpha(C_ACCENT, a), ALIGN_LEFT);
+}
+
+/* button pill (START, SELECT, L, R, HOME): 1 px frame sized from the measured label width + 3 px
+ * padding each side; face FACE_I (8 px) or FACE_D (8x8). Returns the pill width. */
+static float btn_pill(int face, const char *label, float x, float cy, uint32_t c, int align) {
+	float w = (int)text_width(face, label) + 8, h = face == FACE_D ? 13 : 12;
+	if (align == ALIGN_RIGHT) x -= w;
+	else if (align == ALIGN_CENTER) x -= w / 2;
+	x = (int)(x + 0.5f);
+	float y = (int)(cy - h / 2 + 0.5f);
+	gfx_rect(x + 1, y + 1, w, h, col_alpha(C_SHADOW, (c >> 24) / 255.0f));
+	gfx_rect(x + 1, y + 1, w - 2, h - 2, HEX(TH_BAR_BG, (int)(c >> 24)));
+	gfx_frame(x, y, w, h, 1, c, 0, 0, 0);
+	gfx_text(face, x + 4, baseline_mid(face, y + h / 2.0f), label, c, ALIGN_LEFT);
+	return w;
 }
 
 /* selected panel row: selection fill, 1 px edge frame, pixel arrow cursor in the accent */
@@ -407,8 +425,8 @@ static void draw_pill(float cx, float cy, const char *text, unsigned rgb, float 
 	gfx_rrect(x0, y0, w, h, 6, with_alpha(TH_EDGE, alpha));
 	gfx_rrect(x0 + 1, y0 + 1, w - 2, h - 2, 5, with_alpha(TH_BAR_BG, alpha));
 	text_sh(FACE_D, cx + xoff, baseline_mid(FACE_D, cy), text, with_alpha(rgb, alpha), ALIGN_CENTER);
-	text_sh(FACE_D, cx - w / 2 - 10, baseline_mid(FACE_D, cy), "L", col_alpha(C_MUTED, 1), ALIGN_RIGHT);
-	text_sh(FACE_D, cx + w / 2 + 12, baseline_mid(FACE_D, cy), "R", col_alpha(C_MUTED, 1), ALIGN_LEFT);
+	btn_pill(FACE_D, "L", x0 - 6, cy, C_MUTED, ALIGN_RIGHT);
+	btn_pill(FACE_D, "R", x0 + w + 6, cy, C_MUTED, ALIGN_LEFT);
 }
 
 /* placeholder card: system tint + title (2 lines max) + short system name */
@@ -566,8 +584,7 @@ static void draw_footer(float alpha) {
 	draw_icon(ICON_TRIANGLE, x, 248, ic);
 	x += 19;
 	x += gfx_text(FACE_S, x, y, "Details \xC2\xB7 Sort", c, ALIGN_LEFT) + 22;
-	draw_icon(ICON_START, x, 249, ic);
-	x += 40;
+	x += btn_pill(FACE_I, "START", x, 254, ic, ALIGN_LEFT) + 6;
 	gfx_text(FACE_S, x, y, "Settings", c, ALIGN_LEFT);
 }
 
@@ -600,7 +617,11 @@ static void draw_home(void) {
 	if (fo >= 0) draw_pill(240, 24, filter_label(st.filter), filter_rgb(st.filter), fo, fx);
 	char cnt[32];
 	snprintf(cnt, sizeof cnt, "%d / %d", nview ? sel + 1 : 0, nview);
-	gfx_text(FACE_S, 464, baseline_mid(FACE_S, 24), cnt, C_TEXT2, ALIGN_RIGHT);
+	float cw = gfx_text(FACE_S, 464, baseline_mid(FACE_S, 24), cnt, C_TEXT2, ALIGN_RIGHT);
+	/* the developer-mode badge goes left of the counter, right of the filter pill + its "R" */
+	const char *fl = filter_label(fo >= 0 || !filt_anim ? st.filter : old_filter);
+	hud_left = 240 + ((int)(text_width(FACE_D, fl) + 32) & ~1) / 2.0f + 6 + text_width(FACE_D, "R") + 8 + 1 + 8;
+	hud_right = 464 - cw - 10;
 
 	/* selection animation */
 	float pt = pos_dur ? clamp01((now_ms - pos_t0) / (float)pos_dur) : 1;
@@ -649,6 +670,20 @@ static void draw_home(void) {
 		else draw_title_info(text_game, text_prev >= 0 ? clamp01((t - 80) / 100.0f) : 1, 0);
 	}
 	draw_footer(1);
+}
+
+/* developer mode ("PC control"): a small pixel pill in the top bar, measured so it never overlaps the
+ * filter pill or the counter; falls back to "PC", then to nothing if even that does not fit */
+static void draw_dev_badge(void) {
+	const char *lab = "PC CONTROL";
+	float w = text_width(FACE_D, lab) + 10;
+	if (hud_right - w < hud_left) { lab = "PC"; w = text_width(FACE_D, lab) + 10; }
+	if (hud_right - w < hud_left) return;
+	float x = (int)(hud_right - w);
+	gfx_rect(x + 1, 18, w, 13, C_SHADOW);
+	gfx_rrect(x, 17, w, 13, 2, HEX(TH_SEL, 255));
+	gfx_frame(x, 17, w, 13, 1, C_EDGE, 0, 0, 0);
+	gfx_text(FACE_D, x + w / 2, baseline_mid(FACE_D, 23.5f), lab, C_ACCENT, ALIGN_CENTER);
 }
 
 static void draw_message(const char *big, const char *small) {
@@ -1470,6 +1505,7 @@ int main(int argc, char *argv[]) {
 		}
 
 		gfx_begin(HEX(BG_BOTTOM, 255));
+		hud_left = 200; hud_right = 464;   /* draw_home narrows this around the filter pill and counter */
 		if (lib_status == LIB_MISSING || lib_status == LIB_BAD || lib_status == LIB_NOMEM)
 			draw_message("Library not found", "Sync this Memory Stick with PSPURP on your computer");
 		else if (!lib.count)
@@ -1478,7 +1514,7 @@ int main(int argc, char *argv[]) {
 			draw_home();
 		if (panel) draw_panel();
 		draw_toast();
-		if (devlink_loaded()) gfx_text(FACE_S, 464, baseline_mid(FACE_S, 24), "PC control", C_MUTED, ALIGN_RIGHT);
+		if (devlink_loaded()) draw_dev_badge();
 		unsigned bt = now_ms - boot_t0;
 		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		gfx_end();
