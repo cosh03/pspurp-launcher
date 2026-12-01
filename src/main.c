@@ -23,6 +23,7 @@
 #include "devlink.h"
 #include "pspurp_remote.h"
 #include "theme.h"
+#include "sfx.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -118,8 +119,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO };
-#define SETTINGS_ROWS 6
-enum { SR_BADGES, SR_USB, SR_USB_AUTO, SR_DEV, SR_RELOAD, SR_SYSTEM };
+#define SETTINGS_ROWS 8
+enum { SR_BADGES, SR_SOUNDS, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -135,6 +136,12 @@ static unsigned panel_t0;
 static unsigned power_t0;   /* last device_poll_power */
 static char err_title[160], err_what[80], err_path[300];
 static int dev_on;   /* developer mode as set (dev.txt); see dev_start for the cable rules */
+static unsigned badge_t0;   /* badges toggled: fade */
+static float badge_vis;     /* 0..1, follows st.badges */
+static unsigned grid_t0;    /* layout switch (Square) */
+static int grid_from = -1;  /* layout before the switch (-1: none running) */
+static float gcam, gcam_from, gcam_to = -1;   /* grid: camera column, animated */
+static unsigned gcam_t0;
 
 static int starting;
 static unsigned start_t0;
@@ -187,6 +194,27 @@ static void logf_(const char *fmt, ...) {
 	fputc('\n', f);
 	fclose(f);
 }
+
+/* Detailed logs: the shared flag file ms0:/PSP/PSPURP/debug.txt (players read it too). The user's choice is
+ * st.debug; developer mode forces the file on. Written as a temp file + rename, never during USB mode. */
+#define DEBUG_DIR "ms0:/PSP/PSPURP"
+#define DEBUG_FLAG DEBUG_DIR "/debug.txt"
+static int dbg_user, dbg_file;
+static void dbg_sync(int dev) {
+	int want = dbg_user || dev;
+	if (want == dbg_file) return;
+	if (want) {
+		sceIoMkdir(DEBUG_DIR, 0777);
+		FILE *f = fopen(DEBUG_DIR "/debug.tmp", "w");
+		if (f) {
+			fputs("# PSPURP detailed logs: the launcher and the players log more while this file exists.\n", f);
+			fclose(f);
+			sceIoRemove(DEBUG_FLAG);
+			if (sceIoRename(DEBUG_DIR "/debug.tmp", DEBUG_FLAG) >= 0) dbg_file = 1;
+		}
+	} else if (sceIoRemove(DEBUG_FLAG) >= 0 || !path_exists(DEBUG_FLAG)) dbg_file = 0;
+}
+#define dbg_(...) do { if (dbg_file) logf_(__VA_ARGS__); } while (0)
 
 static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 1000); }
 
@@ -279,6 +307,8 @@ static void load_library(void) {
 }
 
 static void change_filter(int dir) {
+	sfx_play(SFX_FILTER);
+	dbg_("filter %+d", dir);
 	int idx = 0;
 	for (int i = 0; i < NFILTERS; i++)
 		if (FILTERS[i] == st.filter) idx = i;
@@ -496,18 +526,99 @@ static void draw_cover(int gi, float cx, float cy, float scale, float bright, fl
 		gfx_tex(t, x, y, w, h, RGBA(b, b, b, (int)(fade * alpha * 255)), scale != 1.0f);
 	}
 	if (wsel > 0.01f) {
-		uint32_t fc = HEX(TH_ACCENT, (int)(255 * wsel * alpha));
+		/* idle pulse once the row has settled: the frame steps between accent and edge (pixel blink) */
+		unsigned fcol = TH_ACCENT;
+		if (selected && now_ms - settle_t0 > 900) {
+			int k = (int)((now_ms - settle_t0) / 140) % 10;
+			fcol = mix_rgb(TH_ACCENT, TH_EDGE, (k < 5 ? k : 10 - k) / 5.0f * 0.7f);
+		}
+		uint32_t fc = HEX(fcol, (int)(255 * wsel * alpha));
 		gfx_rect(x - 2, y - 2, w + 4, 2, fc);
 		gfx_rect(x - 2, y + h, w + 4, 2, fc);
 		gfx_rect(x - 2, y, 2, h, fc);
 		gfx_rect(x + w, y, 2, h, fc);
 	}
-	if (st.badges && !selected && wsel < 0.5f) {
+	if (badge_vis > 0 && !selected && wsel < 0.5f) {
 		const char *lab = game_short(g);
-		float bw = (int)text_width(FACE_D, lab) + 8, ba = alpha * (1 - wsel * 2);
+		float bw = (int)text_width(FACE_D, lab) + 8, ba = alpha * (1 - wsel * 2) * badge_vis;
 		gfx_rect(x + 6, y + 62, bw, 12, HEX(TH_SHADOW, (int)(255 * ba)));
 		gfx_rrect(x + 5, y + 61, bw, 12, 2, with_alpha(game_rgb(g), ba));
 		gfx_text(FACE_D, x + 5 + bw / 2, baseline_mid(FACE_D, y + 67), lab, HEX(TH_BG, (int)(255 * ba)), ALIGN_CENTER);
+	}
+}
+
+/* selection pop: +4 % then back over 200 ms after the selection changes */
+static float sel_pop(void) {
+	unsigned t = now_ms - settle_t0;
+	if (t >= 200) return 0;
+	return 0.04f * sinf(3.14159f * t / 200.0f);
+}
+
+/* ---- two-row grid (Square): smaller covers with titles, column-major, camera centred on the column */
+#define GC_W 96
+#define GC_H 54
+#define GC_PITCH 112
+static void draw_grid_cell(int gi, int x, int y, int selected, float alpha) {
+	const Game *g = &lib.games[gi];
+	int w = GC_W, h = GC_H;
+	if (selected) {
+		float pop = sel_pop();
+		int dw = (int)(w * pop / 2 + 0.5f), dh = (int)(h * pop / 2 + 0.5f);
+		x -= dw; y -= dh; w += 2 * dw; h += 2 * dh;
+		gfx_rect(x + 2, y + 2, w + 4, h + 4, HEX(TH_SHADOW, (int)(200 * alpha)));
+	} else gfx_frame(x - 1, y - 1, w + 2, h + 2, 1, HEX(TH_BAR_BG, (int)(255 * alpha)), 0, 0, 0);
+	float bright = selected ? 1 : 0.7f;
+	int cst;
+	unsigned age = 0;
+	const Texture *t = cover_get(gi, &cst, &age);
+	float fade = t ? clamp01(age / 160.0f) : 0;
+	unsigned rgb = game_rgb(g);
+	if (fade < 1) {
+		gfx_rect(x, y, w, h, with_alpha(mix_rgb(0, mix_rgb(TH_SURFACE, rgb, 0.30f), bright), alpha));
+		if (selected || badge_vis < 1) gfx_text(FACE_D, x + w / 2, baseline_mid(FACE_D, y + h / 2), game_short(g), with_alpha(mix_rgb(0, rgb, bright), alpha), ALIGN_CENTER);
+	}
+	if (t) {
+		int b = (int)(bright * 255);
+		gfx_tex(t, x, y, w, h, RGBA(b, b, b, (int)(fade * alpha * 255)), 1);
+	}
+	if (selected) {
+		unsigned fcol = TH_ACCENT;
+		if (now_ms - settle_t0 > 900) {
+			int k = (int)((now_ms - settle_t0) / 140) % 10;
+			fcol = mix_rgb(TH_ACCENT, TH_EDGE, (k < 5 ? k : 10 - k) / 5.0f * 0.7f);
+		}
+		gfx_frame(x - 2, y - 2, w + 4, h + 4, 2, with_alpha(fcol, alpha), 0, 0, 0);
+	} else if (badge_vis > 0) {
+		const char *lab = game_short(g);
+		float bw = (int)text_width(FACE_D, lab) + 6, ba = alpha * badge_vis;
+		gfx_rrect(x + 3, y + h - 14, bw, 11, 2, with_alpha(rgb, ba));
+		gfx_text(FACE_D, x + 3 + bw / 2, baseline_mid(FACE_D, y + h - 8.5f), lab, HEX(TH_BG, (int)(255 * ba)), ALIGN_CENTER);
+	}
+	char fit[200];
+	gfx_text(FACE_S, x + w / 2, y + h + 14, text_fit(FACE_S, g->title, GC_PITCH - 8, fit, sizeof fit),
+	         col_alpha(selected ? C_TEXT : C_MUTED, alpha), ALIGN_CENTER);
+}
+
+static void draw_grid(const int *v, int n, int selidx, float alpha, float yoff) {
+	if (!n) return;
+	int target = selidx / 2;
+	if (gcam_to < 0) { gcam = gcam_from = gcam_to = target; }
+	if (target != (int)gcam_to) { gcam_from = gcam; gcam_to = target; gcam_t0 = now_ms; }
+	gcam = gcam_from + (gcam_to - gcam_from) * ease_out((now_ms - gcam_t0) / 200.0f);
+	int ncol = (n + 1) / 2;
+	for (int c = (int)floorf(gcam - 2.6f); c <= (int)ceilf(gcam + 2.6f); c++) {
+		if (c < 0 || c >= ncol) continue;
+		int x = (int)floorf(240 + (c - gcam) * GC_PITCH - GC_W / 2.0f + 0.5f);
+		for (int r = 0; r < 2; r++) {
+			int i = c * 2 + r;
+			if (i >= n || i == selidx) continue;
+			draw_grid_cell(v[i], x, 56 + r * 76 + (int)yoff, 0, alpha);
+		}
+	}
+	if (selidx >= 0 && selidx < n) {   /* selected last, on top */
+		int c = selidx / 2, r = selidx % 2;
+		int x = (int)floorf(240 + (c - gcam) * GC_PITCH - GC_W / 2.0f + 0.5f);
+		draw_grid_cell(v[selidx], x, 56 + r * 76 + (int)yoff, 1, alpha);
 	}
 }
 
@@ -541,6 +652,7 @@ static void draw_row(const int *v, int n, float p, int selidx, float xoff, float
 		float scale = 1 + 0.10f * w;
 		float bright = 0.70f + 0.30f * w;
 		if (i == selidx && start_scale > 0) scale = start_scale;
+		else if (i == selidx) scale += sel_pop();
 		else if (others_dim < 1) bright *= others_dim;
 		float cx = 240 + (i - p) * 156 + xoff;
 		draw_cover(v[i], cx, 112, scale, bright, alpha, i == selidx);
@@ -586,7 +698,10 @@ static void draw_footer(float alpha) {
 	x += 19;
 	x += gfx_text(FACE_S, x, y, "Details \xC2\xB7 Sort", c, ALIGN_LEFT) + 22;
 	x += btn_pill(FACE_I, "START", x, 254, ic, ALIGN_LEFT) + 6;
-	gfx_text(FACE_S, x, y, "Settings", c, ALIGN_LEFT);
+	x += gfx_text(FACE_S, x, y, "Settings", c, ALIGN_LEFT) + 22;
+	draw_icon(ICON_SQUARE, x, 248, ic);
+	x += 19;
+	gfx_text(FACE_S, x, y, "View", c, ALIGN_LEFT);
 }
 
 static void draw_home(void) {
@@ -624,6 +739,10 @@ static void draw_home(void) {
 	hud_left = 240 + ((int)(text_width(FACE_D, fl) + 32) & ~1) / 2.0f + 6 + text_width(FACE_D, "R") + 8 + 1 + 8;
 	hud_right = 464 - cw - 10;
 
+	/* badges fade in/out over 200 ms */
+	badge_vis = st.badges ? clamp01((now_ms - badge_t0) / 200.0f) : 1 - clamp01((now_ms - badge_t0) / 200.0f);
+	if (badge_t0 == 0) badge_vis = st.badges;
+
 	/* selection animation */
 	float pt = pos_dur ? clamp01((now_ms - pos_t0) / (float)pos_dur) : 1;
 	pos = pos_from + (sel - pos_from) * ease_out(pt);
@@ -634,7 +753,42 @@ static void draw_home(void) {
 		sscale = 1.10f + 0.08f * p;
 		dim = 1 - 0.6f * p;
 	}
-	if (filt_anim) {
+	/* layout switch (Square): old layout out in 100 ms, new one in over 160 ms, sliding 10 px */
+	int grid = st.grid;
+	float la = 1, ly = 0;
+	if (grid_from >= 0) {
+		unsigned t = now_ms - grid_t0;
+		if (t < 100) { grid = grid_from; la = 1 - t / 100.0f; ly = (grid ? 10 : -10) * (t / 100.0f); }
+		else if (t < 260) { float p = ease_out((t - 100) / 160.0f); la = p; ly = (grid ? -10 : 10) * (1 - p); }
+		else grid_from = -1;
+	}
+	if (grid) {
+		float a = la, xo = 0;
+		if (filt_anim) {
+			unsigned t = now_ms - filt_t0;
+			a *= t < 100 ? 1 - t / 100.0f : ease_out((t - 100) / 140.0f);
+		}
+		if (filt_anim && now_ms - filt_t0 < 100) draw_grid(old_view, old_nview, (int)(old_pos + 0.5f), a, ly);
+		else draw_grid(view, nview, sel, a * (starting ? 1 - 0.6f * ease_out((now_ms - start_t0) / 200.0f) : 1), ly);
+		const Game *g = cur_game();
+		if (g && !(filt_anim && now_ms - filt_t0 < 100)) {
+			char rest[200], fit[200];
+			if (starting) {
+				char buf[200];
+				snprintf(buf, sizeof buf, "Starting %s\xE2\x80\xA6", g->title);
+				text_sh(FACE_L, 240, baseline_top(FACE_L, 212), text_fit(FACE_L, buf, 448, fit, sizeof fit), C_TEXT, ALIGN_CENTER);
+			} else {
+				info_line(g, rest, sizeof rest, 1);
+				const char *sysn = game_long(g);
+				float w1 = text_width(FACE_M, sysn);
+				const char *r = text_fit(FACE_M, rest, 448 - w1, fit, sizeof fit);
+				float x = (int)(240 - (w1 + text_width(FACE_M, r)) / 2);
+				gfx_text(FACE_M, x, baseline_top(FACE_M, 212), sysn, with_alpha(game_rgb(g), a), ALIGN_LEFT);
+				gfx_text(FACE_M, x + w1, baseline_top(FACE_M, 212), r, col_alpha(C_TEXT2, a), ALIGN_LEFT);
+			}
+		}
+		(void)xo;
+	} else if (filt_anim) {
 		unsigned t = now_ms - filt_t0;
 		if (t < 100) {
 			float p = t / 100.0f;
@@ -648,7 +802,7 @@ static void draw_home(void) {
 			draw_title_info(text_game, p, filt_dir * 24 * (1 - p));
 		}
 	} else {
-		draw_row(view, nview, pos, sel, 0, 1, sscale, dim);
+		draw_row(view, nview, pos, sel, 0, la, sscale, dim);
 		if (starting) {
 			const Game *g = cur_game();
 			float p = ease_out((now_ms - start_t0) / 200.0f);
@@ -667,8 +821,8 @@ static void draw_home(void) {
 		}
 		/* title/info crossfade: old out 80 ms, new in 100 ms */
 		unsigned t = now_ms - text_t0;
-		if (text_prev >= 0 && t < 80) draw_title_info(text_prev, 1 - t / 80.0f, 0);
-		else draw_title_info(text_game, text_prev >= 0 ? clamp01((t - 80) / 100.0f) : 1, 0);
+		if (text_prev >= 0 && t < 80) draw_title_info(text_prev, la * (1 - t / 80.0f), 0);
+		else draw_title_info(text_game, la * (text_prev >= 0 ? clamp01((t - 80) / 100.0f) : 1), 0);
 	}
 	draw_footer(1);
 }
@@ -954,36 +1108,41 @@ static void draw_panel(void) {
 		card(40, 32, 439, 247, acc, a, rise);
 		section(56, 50 + rise, "SETTINGS", a);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
-		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Connect to PC", "Connect when the cable is plugged in",
-		                                          "Developer mode (PC control)", "Reload library", "System"};
+		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Connect to PC",
+		                                          "Connect when the cable is plugged in", "Developer mode (PC control)",
+		                                          "Detailed logs", "Reload library", "System"};
 		static const char *HELP[SETTINGS_ROWS] = {
 			"System name on each cover.",
+			"Soft blips when you move, choose and go back.",
 			"USB storage now, for syncing with PSPURP on the PC.",
 			"Cable in starts Connect to PC (not in developer mode).",
 			"Cable = PC control (PSPLink). Toggle: hold L+R+Select.",
+			"Launcher and players log more. Always on in developer mode.",
 			"Read the library from the Memory Stick again.",
 			"Model, firmware, CFW, battery, CFW installers.",
 		};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 60 + i * 21 + rise;
-			if (i == panel_row) sel_row(52, y, 376, 20, a);
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 10), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
-			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off")
-			              : i == SR_DEV ? (dev_on ? "On" : "Off") : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 10), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			float y = 58 + i * 17 + rise;
+			if (i == panel_row) sel_row(52, y, 376, 16, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 8), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
+			              : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
+			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
+			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 8), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
 		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
-			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 194 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
+			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 200 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
 			         col_alpha(C_ACCENT, a), ALIGN_LEFT);
-		gfx_rect(56, 204 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
+		gfx_rect(56, 209 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
 		char l0[96], l3[160];
 		snprintf(l0, sizeof l0, "PSPURP Launcher %s  \xC2\xB7  PSP Ultimate Revival Project", PSPURP_VERSION);
 		snprintf(l3, sizeof l3, "%s%s%d game%s, %d system%s", ms_free, ms_free[0] ? "  \xC2\xB7  " : "Library  \xC2\xB7  ",
 		         lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
-		gfx_text(FACE_S, 56, 222 + rise, l0, col_alpha(C_TEXT2, a), ALIGN_LEFT);
-		gfx_text(FACE_S, 56, 238 + rise, text_fit(FACE_S, l3, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, 224 + rise, l0, col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, 239 + rise, text_fit(FACE_S, l3, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
 	} else if (panel == P_SYSTEM) {
 		draw_system_panel(a, rise, acc);
 	} else if (panel == P_CONFIRM) {
@@ -1027,6 +1186,7 @@ static void read_ms_space(void) {
 
 /* ---------------------------------------------------------------- launching */
 static void open_panel(int p, int row) {
+	sfx_play(p == P_ERROR ? SFX_ERROR : panel && !panel_closing ? SFX_SELECT : SFX_OPEN);
 	panel = p;
 	panel_closing = 0;
 	panel_row = row;
@@ -1034,6 +1194,7 @@ static void open_panel(int p, int row) {
 }
 static void close_panel(void) {
 	if (!panel || panel_closing) return;
+	sfx_play(SFX_CLOSE);
 	panel_closing = 1;
 	panel_t0 = now_ms;
 }
@@ -1067,6 +1228,7 @@ static void do_launch(void) {
 	g->played = (unsigned)time(NULL);
 	snprintf(st.last, sizeof st.last, "%s", g->id);
 	state_save(&st, &lib, state_path);
+	sfx_shutdown();   /* free the audio channel for the player */
 	/* the display freezes during LoadExec: both buffers hold the final frame */
 	for (int i = 0; i < 2; i++) { gfx_begin(0xFF000000); draw_home(); gfx_end(); }
 	covers_shutdown();
@@ -1079,6 +1241,7 @@ static void do_launch(void) {
 	char err[300];
 	launch_eboot(own_dir, g->eboot, argv, argc, err, sizeof err);
 	/* only here on failure */
+	if (sfx_init() == 0) sfx_enable(st.sounds);
 	starting = 0;
 	covers_init(&lib, lib_dir);
 	show_error(g, "The player did not start", err);
@@ -1094,6 +1257,7 @@ static void start_installer(const StagedItem *it) {
 	logf_("installer %s %s %s: %s (%s, battery %d, ac %d, charging %d)", it->action, it->tool, it->version, it->eboot,
 	      updater ? "updater" : "homebrew", dev.battery_percent, dev.ac_power, dev.battery_charging);
 	howto_why[0] = 0;
+	sfx_shutdown();
 	if (updater && !device_can_load_exec_apitype()) {
 		/* nothing to chain-load with: never fall back to a game-mode start (refused for updaters) */
 		logf_("installer: SystemCtrl sctrlKernelLoadExecVSHWithApitype missing, not chain-loading; showing Game menu steps");
@@ -1193,6 +1357,7 @@ static int usb_frame(unsigned pressed) {
 	unsigned ev = usb_events();
 	if (s != usb_last_st || ev) logf_("usb: state %03X events %08X", s, ev);
 	usb_last_st = s;
+	if ((s & USB_ST_HOST) && !usb_host_seen) sfx_play(SFX_CONNECT);
 	if (s & USB_ST_HOST) usb_host_seen = 1;
 	/* two polls in a row, so a bus reset while the PC mounts does not end it */
 	int gone = !(s & USB_ST_CABLE) ? 1 : (usb_host_seen && !(s & USB_ST_HOST)) ? 2 : 0;
@@ -1261,11 +1426,13 @@ static void dev_toggle(const char *src) {
 	if (devlink_wanted(own_dir, dir, sizeof dir)) {
 		devlink_set(own_dir, 0);
 		dev_on = 0;
+		dbg_sync(0);
 		logf_("dev: off (%s)", src);
 		show_toast(devlink_loaded() ? "Developer mode off (PSPLink stays until PSPURP restarts)" : "Developer mode off");
 	} else {
 		devlink_set(own_dir, 1);
 		dev_on = 1;
+		dbg_sync(1);
 		logf_("dev: on (%s)", src);
 		dev_start(1);
 	}
@@ -1346,7 +1513,7 @@ static void handle_input(const Input *in) {
 			return;
 		}
 		if (panel == P_SYSTEM) {
-			if (nsys_actions && in->rep_ud) panel_row = (panel_row + in->rep_ud + nsys_actions) % nsys_actions;
+			if (nsys_actions && in->rep_ud) { panel_row = (panel_row + in->rep_ud + nsys_actions) % nsys_actions; sfx_play(SFX_MOVE); }
 			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_START)) { open_panel(P_SETTINGS, SR_SYSTEM); return; }
 			if (nsys_actions && (in->pressed & PSP_CTRL_CROSS)) {
 				confirm_item = sys_actions[panel_row];
@@ -1368,7 +1535,7 @@ static void handle_input(const Input *in) {
 			return;
 		}
 		int rows = panel == P_DETAILS ? SORT_COUNT : SETTINGS_ROWS;
-		if (in->rep_ud) panel_row = (panel_row + in->rep_ud + rows) % rows;
+		if (in->rep_ud) { panel_row = (panel_row + in->rep_ud + rows) % rows; sfx_play(SFX_MOVE); }
 		if (in->pressed & PSP_CTRL_CIRCLE) close_panel();
 		if (panel == P_DETAILS) {
 			if (in->pressed & PSP_CTRL_TRIANGLE) close_panel();
@@ -1385,7 +1552,26 @@ static void handle_input(const Input *in) {
 			if (in->pressed & PSP_CTRL_START) close_panel();
 			if (panel_row == SR_BADGES && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.badges = !st.badges;
+				badge_t0 = now_ms;
+				sfx_play(SFX_TOGGLE);
 				state_save(&st, &lib, state_path);
+			}
+			if (panel_row == SR_SOUNDS && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				st.sounds = !st.sounds;
+				sfx_enable(st.sounds);
+				sfx_play(SFX_TOGGLE);
+				state_save(&st, &lib, state_path);
+			}
+			if (panel_row == SR_DEBUG && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				if (dev_on) { sfx_play(SFX_ERROR); show_toast("Detailed logs stay on in developer mode"); }
+				else {
+					st.debug = !st.debug;
+					dbg_user = st.debug;
+					dbg_sync(dev_on);
+					sfx_play(SFX_TOGGLE);
+					logf_("debug: detailed logs %s (flag file %s)", st.debug ? "on" : "off", dbg_file ? "present" : "absent");
+					state_save(&st, &lib, state_path);
+				}
 			}
 			if (panel_row == SR_USB && (in->pressed & PSP_CTRL_CROSS)) {
 				close_panel();
@@ -1394,11 +1580,12 @@ static void handle_input(const Input *in) {
 			}
 			if (panel_row == SR_USB_AUTO && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.usb_auto = !st.usb_auto;
+				sfx_play(SFX_TOGGLE);
 				state_save(&st, &lib, state_path);
 				logf_("usb: auto connect %s", st.usb_auto ? "on" : "off");
 				if (st.usb_auto) usb_auto_arm();
 			}
-			if (panel_row == SR_DEV && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) dev_toggle("settings");
+			if (panel_row == SR_DEV && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) { sfx_play(SFX_TOGGLE); dev_toggle("settings"); }
 			if (panel_row == SR_RELOAD && (in->pressed & PSP_CTRL_CROSS)) {
 				covers_shutdown();
 				load_library();
@@ -1418,17 +1605,39 @@ static void handle_input(const Input *in) {
 	if (in->pressed & PSP_CTRL_TRIANGLE) { open_panel(P_DETAILS, st.sort); return; }
 	if (in->pressed & PSP_CTRL_LTRIGGER) { change_filter(-1); return; }
 	if (in->pressed & PSP_CTRL_RTRIGGER) { change_filter(1); return; }
-	if (in->pressed & PSP_CTRL_CROSS) { try_start(); return; }
+	if (in->pressed & PSP_CTRL_CROSS) { sfx_play(SFX_SELECT); try_start(); return; }
+	if (in->pressed & PSP_CTRL_SQUARE) {
+		grid_from = st.grid;
+		grid_t0 = now_ms;
+		st.grid = !st.grid;
+		gcam_to = -1;
+		sfx_play(SFX_TOGGLE);
+		dbg_("view: %s", st.grid ? "grid" : "row");
+		state_save(&st, &lib, state_path);
+		return;
+	}
+	if (st.grid) {   /* column-major 2 rows: left/right = a column, up/down = the other row */
+		int s = sel;
+		if (in->rep_lr) {
+			s = sel + 2 * in->rep_lr;
+			if (s >= nview && in->rep_lr > 0) s = (sel / 2 + 1) * 2 < nview ? nview - 1 : sel;
+			if (s < 0) s = sel;
+		}
+		if (in->rep_ud > 0 && sel % 2 == 0 && sel + 1 < nview) s = sel + 1;
+		if (in->rep_ud < 0 && sel % 2 == 1) s = sel - 1;
+		if (s != sel) { sfx_play(SFX_MOVE); set_selection(s, 180); }
+		return;
+	}
 	unsigned rep = now_ms - lr_t0 > 1200 ? 45 : 90;
 	if (in->rep_lr) {
 		int s = sel + in->rep_lr;
-		if (s >= 0 && s < nview) set_selection(s, (in->pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) ? 180 : rep);
+		if (s >= 0 && s < nview) { sfx_play(SFX_MOVE); set_selection(s, (in->pressed & (PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) ? 180 : rep); }
 	}
 	if (in->rep_ud) {
 		int s = sel + 10 * in->rep_ud;
 		if (s < 0) s = 0;
 		if (s >= nview) s = nview - 1;
-		if (s != sel) set_selection(s, 180);
+		if (s != sel) { sfx_play(SFX_MOVE); set_selection(s, 180); }
 	}
 }
 
@@ -1472,6 +1681,10 @@ int main(int argc, char *argv[]) {
 	boot_t0 = ms_now();
 
 	{ char d[200]; dev_on = devlink_wanted(own_dir, d, sizeof d); }
+	dbg_user = st.debug;
+	dbg_file = path_exists(DEBUG_FLAG);
+	dbg_sync(dev_on);
+	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
 
@@ -1514,8 +1727,8 @@ int main(int argc, char *argv[]) {
 
 		/* covers: selected first, then outwards to +-3 */
 		if (nview) {
-			int c = (int)(pos + 0.5f);
-			for (int d = 0; d <= 3; d++) {
+			int c = st.grid ? sel : (int)(pos + 0.5f), dmax = st.grid ? 6 : 3;   /* grid: about 5 columns x 2 */
+			for (int d = 0; d <= dmax; d++) {
 				if (c + d < nview && cover_request(view[c + d])) break;
 				if (d && c - d >= 0 && cover_request(view[c - d])) break;
 			}
