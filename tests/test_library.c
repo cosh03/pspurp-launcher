@@ -61,6 +61,17 @@ int main(void) {
 	State st2;
 	assert(state_load(&st2, &lib, "/tmp/pspurp-state-test.txt") == 0);
 	assert(!strcmp(st2.last, "love1") && st2.filter == SYS_LOVE && st2.sort == SORT_SYSTEM && st2.badges == 0 && st2.usb_auto == 1);
+	/* usb_auto: an Off from before stver=2 was the old default (-> On); an Off saved since is kept */
+	{
+		FILE *f = fopen("/tmp/pspurp-state-test.txt", "w");
+		fputs("last=love1\nusb_auto=0\n", f); fclose(f);
+		assert(state_load(&st2, &lib, "/tmp/pspurp-state-test.txt") == 0 && st2.usb_auto == 1);
+		st2.usb_auto = 0;
+		assert(state_save(&st2, &lib, "/tmp/pspurp-state-test.txt") == 0);
+		assert(state_load(&st2, &lib, "/tmp/pspurp-state-test.txt") == 0 && st2.usb_auto == 0);
+		state_defaults(&st2);
+		assert(st2.usb_auto == 1);
+	}
 	assert(lib.games[2].played == 5000 && lib.games[0].played == 4000);
 	n = library_view(&lib, -1, SORT_RECENT, idx);
 	assert(idx[0] == 2 && idx[1] == 0 && idx[2] == 1);

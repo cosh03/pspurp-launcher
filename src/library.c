@@ -172,7 +172,8 @@ int library_view(const Library *lib, int filter, int sort, int *out) {
  *   filter=<-1..SYS_COUNT-1>
  *   sort=<n>
  *   badges=<0|1>
- *   usb_auto=<0|1>
+ *   usb_auto=<0|1>              (default 1; files before stver=2 had 0 as the old default -> becomes 1)
+ *   stver=2                     (state version: from 2 on, a saved usb_auto=0 is the user's own choice)
  *   played=<id> <unix time>     (one line per game) */
 
 void state_defaults(State *st) {
@@ -180,6 +181,7 @@ void state_defaults(State *st) {
 	st->filter = -1;
 	st->sort = SORT_RECENT;
 	st->badges = 0;
+	st->usb_auto = 1;
 }
 
 int state_load(State *st, Library *lib, const char *path) {
@@ -187,6 +189,7 @@ int state_load(State *st, Library *lib, const char *path) {
 	FILE *f = fopen(path, "r");
 	if (!f) return -1;
 	char line[160];
+	int ver = 0;
 	while (fgets(line, sizeof line, f)) {
 		char *e = line + strlen(line);
 		while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ')) *--e = 0;
@@ -199,6 +202,7 @@ int state_load(State *st, Library *lib, const char *path) {
 		else if (!strcmp(line, "sort")) { st->sort = atoi(v); if (st->sort < 0 || st->sort >= SORT_COUNT) st->sort = 0; }
 		else if (!strcmp(line, "badges")) st->badges = atoi(v) != 0;
 		else if (!strcmp(line, "usb_auto")) st->usb_auto = atoi(v) != 0;
+		else if (!strcmp(line, "stver")) ver = atoi(v);
 		else if (!strcmp(line, "played") && lib) {
 			char id[40];
 			unsigned tm = 0;
@@ -208,13 +212,14 @@ int state_load(State *st, Library *lib, const char *path) {
 		}
 	}
 	fclose(f);
+	if (ver < 2) st->usb_auto = 1;   /* an Off saved before stver=2 was only the old default */
 	return 0;
 }
 
 int state_save(const State *st, const Library *lib, const char *path) {
 	FILE *f = fopen(path, "w");
 	if (!f) return -1;
-	fprintf(f, "last=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\n", st->last, st->filter, st->sort, st->badges, st->usb_auto);
+	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\n", st->last, st->filter, st->sort, st->badges, st->usb_auto);
 	if (lib)
 		for (int i = 0; i < lib->count; i++)
 			if (lib->games[i].played) fprintf(f, "played=%s %u\n", lib->games[i].id, lib->games[i].played);

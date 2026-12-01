@@ -118,8 +118,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO };
-#define SETTINGS_ROWS 5
-enum { SR_BADGES, SR_USB, SR_USB_AUTO, SR_RELOAD, SR_SYSTEM };
+#define SETTINGS_ROWS 6
+enum { SR_BADGES, SR_USB, SR_USB_AUTO, SR_DEV, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -134,6 +134,7 @@ static int panel, panel_closing, panel_row;
 static unsigned panel_t0;
 static unsigned power_t0;   /* last device_poll_power */
 static char err_title[160], err_what[80], err_path[300];
+static int dev_on;   /* developer mode as set (dev.txt); see dev_start for the cable rules */
 
 static int starting;
 static unsigned start_t0;
@@ -952,28 +953,37 @@ static void draw_panel(void) {
 	} else if (panel == P_SETTINGS) {
 		card(40, 32, 439, 247, acc, a, rise);
 		section(56, 50 + rise, "SETTINGS", a);
+		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
 		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Connect to PC", "Connect when the cable is plugged in",
-		                                          "Reload library", "System"};
+		                                          "Developer mode (PC control)", "Reload library", "System"};
+		static const char *HELP[SETTINGS_ROWS] = {
+			"System name on each cover.",
+			"USB storage now, for syncing with PSPURP on the PC.",
+			"Cable in starts Connect to PC (not in developer mode).",
+			"Cable = PC control (PSPLink). Toggle: hold L+R+Select.",
+			"Read the library from the Memory Stick again.",
+			"Model, firmware, CFW, battery, CFW installers.",
+		};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 60 + i * 24 + rise;
-			if (i == panel_row) {
-				sel_row(52, y, 376, 23, a);
-			}
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 11.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			float y = 60 + i * 21 + rise;
+			if (i == panel_row) sel_row(52, y, 376, 20, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 10), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off")
-			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 11.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			              : i == SR_DEV ? (dev_on ? "On" : "Off") : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 10), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
-		section(56, 188 + rise, "ABOUT", a);
+		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
+			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 194 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
+			         col_alpha(C_ACCENT, a), ALIGN_LEFT);
+		gfx_rect(56, 204 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
-		char l0[96], l3[64];
+		char l0[96], l3[160];
 		snprintf(l0, sizeof l0, "PSPURP Launcher %s  \xC2\xB7  PSP Ultimate Revival Project", PSPURP_VERSION);
-		snprintf(l3, sizeof l3, "Library  \xC2\xB7  %d game%s, %d system%s", lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
-		const char *lines[3] = {l0, ms_free, l3};
-		for (int i = 0; i < 3; i++) /* baselines 205, 220, 235 */
-			if (lines[i][0]) gfx_text(FACE_S, 56, 205 + 15 * i + rise, lines[i], col_alpha(i ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
-		hint(ICON_CIRCLE, 360, 233 + rise, "Close", a);
+		snprintf(l3, sizeof l3, "%s%s%d game%s, %d system%s", ms_free, ms_free[0] ? "  \xC2\xB7  " : "Library  \xC2\xB7  ",
+		         lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
+		gfx_text(FACE_S, 56, 222 + rise, l0, col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, 238 + rise, text_fit(FACE_S, l3, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
 	} else if (panel == P_SYSTEM) {
 		draw_system_panel(a, rise, acc);
 	} else if (panel == P_CONFIRM) {
@@ -1220,6 +1230,9 @@ static int combo_done;
 
 static void show_toast(const char *msg) { snprintf(toast, sizeof toast, "%s", msg); toast_t0 = now_ms; }
 
+/* developer mode as the user set it (dev.txt); PSPLink itself stays loaded until PSPURP restarts.
+ * Cable rules: dev mode on = the cable is PC control (PSPLink); "Connect when the cable is plugged in" is
+ * skipped then, and Settings > Connect to PC switches the link to storage for the sync and back after. */
 static void dev_start(int from_combo) {
 	char dir[200], err[160];
 	if (!devlink_wanted(own_dir, dir, sizeof dir)) return;
@@ -1231,6 +1244,8 @@ static void dev_start(int from_combo) {
 	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
 }
 
+static void dev_toggle(const char *src);
+
 /* hidden combo on the home screen: hold L + R + Select for 2 s */
 static void dev_combo(unsigned held) {
 	unsigned want = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT;
@@ -1238,14 +1253,20 @@ static void dev_combo(unsigned held) {
 	if (!combo_t0) combo_t0 = now_ms;
 	if (combo_done || now_ms - combo_t0 < 2000) return;
 	combo_done = 1;
+	dev_toggle("combo");
+}
+
+static void dev_toggle(const char *src) {
 	char dir[200];
 	if (devlink_wanted(own_dir, dir, sizeof dir)) {
 		devlink_set(own_dir, 0);
-		logf_("dev: off (combo)");
+		dev_on = 0;
+		logf_("dev: off (%s)", src);
 		show_toast(devlink_loaded() ? "Developer mode off (PSPLink stays until PSPURP restarts)" : "Developer mode off");
 	} else {
 		devlink_set(own_dir, 1);
-		logf_("dev: on (combo)");
+		dev_on = 1;
+		logf_("dev: on (%s)", src);
 		dev_start(1);
 	}
 }
@@ -1377,6 +1398,7 @@ static void handle_input(const Input *in) {
 				logf_("usb: auto connect %s", st.usb_auto ? "on" : "off");
 				if (st.usb_auto) usb_auto_arm();
 			}
+			if (panel_row == SR_DEV && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) dev_toggle("settings");
 			if (panel_row == SR_RELOAD && (in->pressed & PSP_CTRL_CROSS)) {
 				covers_shutdown();
 				load_library();
@@ -1449,6 +1471,7 @@ int main(int argc, char *argv[]) {
 	gfx_init();
 	boot_t0 = ms_now();
 
+	{ char d[200]; dev_on = devlink_wanted(own_dir, d, sizeof d); }
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
 
@@ -1472,7 +1495,7 @@ int main(int argc, char *argv[]) {
 		if (!panel && !starting) dev_combo(in.held);
 		if (devlink_loaded() && !starting) dev_launch();
 		/* Connect when the cable is plugged in (Settings): the cable going from out to in, on the home screen */
-		if (st.usb_auto && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
+		if (st.usb_auto && !dev_on && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
 			usb_auto_t = now_ms;
 			int cable = (usb_state() & USB_ST_CABLE) != 0;
 			if (cable && !usb_auto_cable && !panel && !starting) { usb_auto_cable = 1; usb_enter("cable"); continue; }
@@ -1514,7 +1537,7 @@ int main(int argc, char *argv[]) {
 			draw_home();
 		if (panel) draw_panel();
 		draw_toast();
-		if (devlink_loaded()) draw_dev_badge();
+		if (devlink_loaded() && dev_on) draw_dev_badge();
 		unsigned bt = now_ms - boot_t0;
 		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		gfx_end();
