@@ -1938,6 +1938,20 @@ int main(int argc, char *argv[]) {
 		if (dev_on && boot_frames < 121 && (++boot_frames == 1 || boot_frames == 30 || boot_frames == 120))
 			logf_("boot: frame %u (%u ms), panel %d", boot_frames, now_ms - boot_t0, panel);
 
+		/* Detailed logs: frame stats every 5 s (frames drawn, frames over 20 ms, worst frame) */
+		if (dbg_file) {
+			static unsigned fs_t0, fs_prev, fs_n, fs_slow, fs_worst;
+			unsigned t = ms_now();
+			if (fs_prev) { unsigned d = t - fs_prev; fs_n++; if (d > 20) fs_slow++; if (d > fs_worst) fs_worst = d; }
+			fs_prev = t;
+			if (!fs_t0) fs_t0 = t;
+			if (t - fs_t0 >= 5000) {
+				logf_("frames: %u in %u ms (%.1f fps), %u over 20 ms, worst %u ms, sel %d", fs_n, t - fs_t0,
+				      fs_n * 1000.0 / (t - fs_t0), fs_slow, fs_worst, sel);
+				fs_t0 = t; fs_n = fs_slow = fs_worst = 0;
+				fs_prev = ms_now();   /* the log write itself is not a frame */
+			}
+		}
 		if (starting && now_ms - start_t0 >= 260) do_launch();
 	}
 	if (usb_mode) usb_disconnect();   /* HOME while connected: the stick goes back before anything is written */
