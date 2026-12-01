@@ -4,8 +4,8 @@
  * create the file on the PC). Then psplink.prx from the PSPLink folder (default ms0:/PSP/GAME/PSPLINK, or
  * "psplink=<folder>" in dev.txt) is loaded and started the way PSPLink's own bootstrap EBOOT does it
  * (sceKernelLoadModule from user mode, allowed on PRO/ARK), with argv[0] = PSPLink's EBOOT, so PSPLink
- * finds psplink.ini and usbhostfs.prx in its own folder and its `reset` (and a game's sceKernelExitGame)
- * restart plain PSPLink as before. pspsh / usbhostfs_pc on the PC connect as usual. */
+ * finds psplink.ini and usbhostfs.prx in its own folder and its `reset` restarts plain PSPLink. argv[2] =
+ * "pspurp": our fork does not hook sceKernelExitGame, so quitting still goes to the XMB. pspsh / usbhostfs_pc on the PC connect as usual. */
 #include "devlink.h"
 #include "device.h"
 #include <pspkernel.h>
@@ -54,6 +54,9 @@ int devlink_load(const char *dir, char *err, int errlen) {
 	/* argv: PSPLink's EBOOT (its folder holds psplink.ini, usbhostfs.prx...), start directory */
 	int n = snprintf(args, sizeof args, "%s/EBOOT.PBP", dir) + 1;
 	n += snprintf(args + n, sizeof args - n, "host0:/") + 1;
+	/* "pspurp": our PSPLink fork (psplink-src branch pspurp) then leaves sceKernelExitGame alone, so quitting
+	 * goes to the XMB as usual instead of resetting into PSPLink */
+	n += snprintf(args + n, sizeof args - n, "pspurp") + 1;
 	SceUID id = sceKernelLoadModule(prx, 0, NULL);
 	if (id == (int)0x8002013B) { loaded = 1; return 0; }
 	if (id < 0) {
