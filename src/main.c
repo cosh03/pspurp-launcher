@@ -284,7 +284,9 @@ static void rebuild_view(int keep) {
 	set_selection(s, 0);
 }
 
+static void saves_quiesce(void);
 static void load_library(void) {
+	saves_quiesce();   /* no lookup into the old game list */
 	library_free(&lib);
 	free(view);
 	free(old_view);
@@ -364,6 +366,40 @@ static int saves_present(const char *p) {
 		return n > 0;
 	}
 	return path_exists(p);
+}
+
+/* "Saved game" lookups run on a low-priority thread: an opendir on the Memory Stick took tens of ms on the
+ * UI thread each time the selection settled (frame drops while cycling slowly). One request slot:
+ * the UI posts the latest game, the thread answers; stale answers are dropped. */
+static volatile int sv_req = -1, sv_busy, sv_done_gi = -1, sv_done_state;
+static SceUID sv_sema = -1;
+static int saves_present(const char *p);
+static int saves_thread(SceSize a, void *argp) {
+	for (;;) {
+		sceKernelWaitSema(sv_sema, 1, NULL);
+		int gi = sv_req;
+		if (gi < 0) continue;
+		sv_busy = 1;
+		sv_req = -1;
+		int r = gi < lib.count ? saves_present(lib.games[gi].saves_hint) : 0;
+		sv_done_state = r;
+		sv_done_gi = gi;
+		sv_busy = 0;
+	}
+	return 0;
+}
+static void saves_start(void) {
+	if (sv_sema >= 0) return;
+	sv_sema = sceKernelCreateSema("pspurp saves", 0, 0, 1, NULL);
+	SceUID th = sceKernelCreateThread("pspurp saves", saves_thread, 0x30, 0x4000, PSP_THREAD_ATTR_USER, NULL);
+	if (sv_sema < 0 || th < 0) { sv_sema = -1; return; }
+	sceKernelStartThread(th, 0, NULL);
+}
+/* before the Memory Stick goes away (USB) or the library is replaced: no lookup left in flight */
+static void saves_quiesce(void) {
+	sv_req = -1;
+	for (int i = 0; i < 100 && sv_busy; i++) sceKernelDelayThread(10000);
+	sv_done_gi = -1;
 }
 
 static void when_text(unsigned t, char *out, int len, const char *prefix) {
@@ -1378,6 +1414,7 @@ static void usb_enter(const char *why) {
 	if (lib.count) state_save(&st, &lib, state_path);
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
 	covers_shutdown();   /* the cover loader reads ms0: */
+	saves_quiesce();     /* so does the saves lookup thread */
 	int r = usb_connect();
 	if (r < 0) {
 		logf_("usb: connect failed: %s [%s]", usb_error(), usb_trace());
@@ -1809,6 +1846,7 @@ int main(int argc, char *argv[]) {
 	dbg_file = path_exists(DEBUG_FLAG);
 	dbg_sync(dev_on);
 	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
+	saves_start();
 	sync_check();   /* a sync through a card reader: the summary at the next start */
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
@@ -1862,8 +1900,14 @@ int main(int argc, char *argv[]) {
 		/* saves_hint: once per selection, after the row has settled for 250 ms */
 		Game *g = cur_game();
 		if (g && save_checked_for != view[sel] && now_ms - settle_t0 > 250 && !starting) {
-			g->save_state = saves_present(g->saves_hint);
+			if (sv_sema >= 0) { sv_req = view[sel]; sceKernelSignalSema(sv_sema, 1); }
+			else g->save_state = saves_present(g->saves_hint);   /* no thread: old way */
 			save_checked_for = view[sel];
+		}
+		if (sv_done_gi >= 0) {   /* an answer from the saves thread */
+			int gi = sv_done_gi;
+			sv_done_gi = -1;
+			if (gi < lib.count) lib.games[gi].save_state = sv_done_state;
 		}
 
 		gfx_begin(HEX(BG_BOTTOM, 255));
