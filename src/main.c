@@ -20,6 +20,8 @@
 #include "launch.h"
 #include "device.h"
 #include "usb.h"
+#include "devlink.h"
+#include "pspurp_remote.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -159,6 +161,14 @@ static void logf_(const char *fmt, ...) {
 		}
 		va_end(ap);
 		return;
+	}
+	if (devlink_loaded()) {   /* developer mode: the same line live in pspsh */
+		va_list ap;
+		va_start(ap, fmt);
+		printf("[launcher] ");
+		vprintf(fmt, ap);
+		printf("\n");
+		va_end(ap);
 	}
 	FILE *f = fopen(log_path, "a");
 	if (!f) return;
@@ -1118,6 +1128,68 @@ static void draw_usb(void) {
 	hint(ICON_CIRCLE, 200, 244, "Disconnect", 1);
 }
 
+/* ---------------------------------------------------------------- developer "PC control" mode */
+static char toast[96];
+static unsigned toast_t0, combo_t0;
+static int combo_done;
+
+static void show_toast(const char *msg) { snprintf(toast, sizeof toast, "%s", msg); toast_t0 = now_ms; }
+
+static void dev_start(int from_combo) {
+	char dir[200], err[160];
+	if (!devlink_wanted(own_dir, dir, sizeof dir)) return;
+	if (usb_mode) return;
+	int r = devlink_load(dir, err, sizeof err);
+	if (r < 0) { logf_("dev: %s", err); show_toast(err); return; }
+	logf_("dev: PSPLink loaded from %s", dir);
+	pspurp_remote_start(0);
+	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
+}
+
+/* hidden combo on the home screen: hold L + R + Select for 2 s */
+static void dev_combo(unsigned held) {
+	unsigned want = PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT;
+	if ((held & want) != want) { combo_t0 = 0; combo_done = 0; return; }
+	if (!combo_t0) combo_t0 = now_ms;
+	if (combo_done || now_ms - combo_t0 < 2000) return;
+	combo_done = 1;
+	char dir[200];
+	if (devlink_wanted(own_dir, dir, sizeof dir)) {
+		devlink_set(own_dir, 0);
+		logf_("dev: off (combo)");
+		show_toast(devlink_loaded() ? "Developer mode off (PSPLink stays until PSPURP restarts)" : "Developer mode off");
+	} else {
+		devlink_set(own_dir, 1);
+		logf_("dev: on (combo)");
+		dev_start(1);
+	}
+}
+
+/* "launch <id>" from the PC (psplink-host/launch.sh): the same path as choosing the game and pressing Cross */
+static void dev_launch(void) {
+	char id[48];
+	if (!pspurp_remote_launch(id, sizeof id)) return;
+	int gi = -1;
+	for (int i = 0; i < lib.count; i++)
+		if (!strcmp(lib.games[i].id, id)) { gi = i; break; }
+	logf_("dev: launch %s (%s)", id, gi < 0 ? "not in the library" : "found");
+	if (gi < 0) { char m[96]; snprintf(m, sizeof m, "No game \"%s\" in the library", id); show_toast(m); return; }
+	if (panel) panel = panel_closing = 0;
+	int in_view = 0;
+	for (int i = 0; i < nview; i++) in_view |= view[i] == gi;
+	if (!in_view) st.filter = -1;
+	rebuild_view(gi);
+	try_start();
+}
+
+static void draw_toast(void) {
+	if (!toast[0] || now_ms - toast_t0 > 3500) return;
+	float a = clamp01((3500 - (now_ms - toast_t0)) / 300.0f) * clamp01((now_ms - toast_t0) / 150.0f);
+	float w = text_width(FACE_S, toast) + 28;
+	gfx_rrect(240 - w / 2, 206, w, 24, 8, HEX(0x2A2F3A, (int)(240 * a)));
+	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 218), toast, col_alpha(C_TEXT, a), ALIGN_CENTER);
+}
+
 /* ---------------------------------------------------------------- input */
 typedef struct { unsigned held, pressed; int rep_lr, rep_ud; } Input;
 static unsigned lr_t0, lr_next, ud_next;
@@ -1126,6 +1198,7 @@ static void read_input(Input *in) {
 	static unsigned prev;
 	SceCtrlData pad;
 	sceCtrlPeekBufferPositive(&pad, 1);
+	pspurp_remote_apply(&pad);   /* developer mode: buttons sent from the PC */
 	unsigned b = pad.Buttons;
 	int dx = (int)pad.Lx - 128, dy = (int)pad.Ly - 128;
 	if (abs(dx) > 51 || abs(dy) > 51) {
@@ -1291,6 +1364,7 @@ int main(int argc, char *argv[]) {
 	gfx_init();
 	boot_t0 = ms_now();
 
+	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
 
 	while (!exit_requested) {
@@ -1310,6 +1384,8 @@ int main(int argc, char *argv[]) {
 		covers_frame();
 		read_input(&in);
 		handle_input(&in);
+		if (!panel && !starting) dev_combo(in.held);
+		if (devlink_loaded() && !starting) dev_launch();
 		/* Connect when the cable is plugged in (Settings): the cable going from out to in, on the home screen */
 		if (st.usb_auto && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
 			usb_auto_t = now_ms;
@@ -1351,6 +1427,8 @@ int main(int argc, char *argv[]) {
 		else
 			draw_home();
 		if (panel) draw_panel();
+		draw_toast();
+		if (devlink_loaded()) gfx_text(FACE_S, 464, baseline_mid(FACE_S, 24), "PC control", C_MUTED, ALIGN_RIGHT);
 		unsigned bt = now_ms - boot_t0;
 		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		gfx_end();

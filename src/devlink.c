@@ -1,0 +1,69 @@
+/* Developer "PC control" mode: the launcher loads PSPLink itself. MIT.
+ *
+ * On when <launcher dir>/dev.txt exists (hidden combo: hold L + R + Select for 2 s on the home screen, or
+ * create the file on the PC). Then psplink.prx from the PSPLink folder (default ms0:/PSP/GAME/PSPLINK, or
+ * "psplink=<folder>" in dev.txt) is loaded and started the way PSPLink's own bootstrap EBOOT does it
+ * (sceKernelLoadModule from user mode, allowed on PRO/ARK), with argv[0] = PSPLink's EBOOT, so PSPLink
+ * finds psplink.ini and usbhostfs.prx in its own folder and its `reset` (and a game's sceKernelExitGame)
+ * restart plain PSPLink as before. pspsh / usbhostfs_pc on the PC connect as usual. */
+#include "devlink.h"
+#include "device.h"
+#include <pspkernel.h>
+#include <pspiofilemgr.h>
+#include <stdio.h>
+#include <string.h>
+
+static int loaded;
+int devlink_loaded(void) { return loaded; }
+
+static void flag_path(const char *own_dir, char *out, int len) { snprintf(out, len, "%s/dev.txt", own_dir); }
+
+int devlink_wanted(const char *own_dir, char *dir, int dirlen) {
+	char p[320], line[200];
+	flag_path(own_dir, p, sizeof p);
+	FILE *f = fopen(p, "r");
+	if (!f) return 0;
+	snprintf(dir, dirlen, "ms0:/PSP/GAME/PSPLINK");
+	while (fgets(line, sizeof line, f)) {
+		char *e = line + strlen(line);
+		while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '/')) *--e = 0;
+		if (!strncmp(line, "psplink=", 8) && line[8]) snprintf(dir, dirlen, "%s", line + 8);
+	}
+	fclose(f);
+	return 1;
+}
+
+int devlink_set(const char *own_dir, int on) {
+	char p[320];
+	flag_path(own_dir, p, sizeof p);
+	if (!on) return remove(p) == 0 ? 0 : -1;
+	FILE *f = fopen(p, "w");
+	if (!f) return -1;
+	fputs("# PSPURP developer mode: the launcher loads PSPLink (PC control). Delete this file to turn it off.\n"
+	      "psplink=ms0:/PSP/GAME/PSPLINK\n", f);
+	fclose(f);
+	return 0;
+}
+
+int devlink_load(const char *dir, char *err, int errlen) {
+	char prx[300], args[300];
+	if (loaded) return 0;
+	snprintf(prx, sizeof prx, "%s/psplink.prx", dir);
+	SceIoStat st;
+	if (sceIoGetstat(prx, &st) < 0) { snprintf(err, errlen, "PSPLink not found (%s)", prx); return -1; }
+	/* argv: PSPLink's EBOOT (its folder holds psplink.ini, usbhostfs.prx...), start directory */
+	int n = snprintf(args, sizeof args, "%s/EBOOT.PBP", dir) + 1;
+	n += snprintf(args + n, sizeof args - n, "host0:/") + 1;
+	SceUID id = sceKernelLoadModule(prx, 0, NULL);
+	if (id < 0) {
+		int r = device_load_start_module(prx);   /* KUBridge (starts it without args: PSPLink then uses ms0:) */
+		if (r < 0) { snprintf(err, errlen, "PSPLink load error %08X", (unsigned)id); return id; }
+		loaded = 1;
+		return 0;
+	}
+	int status = 0;
+	int r = sceKernelStartModule(id, n, args, &status, NULL);
+	if (r < 0) { snprintf(err, errlen, "PSPLink start error %08X", (unsigned)r); return r; }
+	loaded = 1;
+	return 0;
+}

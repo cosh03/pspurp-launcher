@@ -301,3 +301,17 @@ then `sceUsbStart(USBBusDriver)`, `sceUsbStart(USBStor_Driver)`, `sceUsbstorBoot
   connection and activated again afterwards.
 - Failure (a module or driver refused) → error card "Can't connect to PC" with the step and code, pointing
   to the XMB's USB Connection.
+
+## 7. Developer mode ("PC control", hidden)
+
+`PSP/GAME/PSPURP/dev.txt` on the card (written/removed by holding **L + R + Select for 2 s** on the home
+screen; a toast confirms) turns it on (src/devlink.c). At every start the launcher then loads and starts
+`psplink.prx` from `psplink=<folder>` in dev.txt (default `ms0:/PSP/GAME/PSPLINK`) the way PSPLink's own
+bootstrap does it (sceKernelLoadModule from user mode, allowed on PRO), with argv `[<folder>/EBOOT.PBP,
+host0:/]`, so PSPLink finds its ini/usbhostfs and its `reset` restarts plain PSPLink. "PC control" shows top
+right; launcher.log lines also go to stdout (pspsh). The menu plugin loads PSPLink the same way into the
+players. Remote input: src/pspurp_remote.c (shared with the players and the plugin) reads
+`host0:/pspurp-input` every 50 ms in its own thread (no dev.txt: no thread, no I/O):
+`<seq> press <buttons hex> <lx|-1> <ly|-1> <ms>` is ORed into the pad, `<seq> launch <id>` makes the launcher
+select that game and start it through try_start(). Laptop tools: ~/psp-easyrpg/psplink-host (README).
+tools/devboot = `pspurp_boot.prx` (kernel module: `ldstart` it from PSPLink to chain-load the launcher).
