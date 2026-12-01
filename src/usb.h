@@ -19,6 +19,7 @@ int usb_state(void);              /* sceUsbGetState(), 0 when the drivers are no
 /* events the storage driver posted (sceUsbstorBootRegisterNotify), cleared on read; 0 = none */
 unsigned usb_events(void);
 const char *usb_error(void);
+const char *usb_trace(void);   /* the driver steps of the last connect / disconnect with their codes */
 int usb_prepared(void);
 
 #endif

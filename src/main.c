@@ -1142,7 +1142,7 @@ static void usb_enter(const char *why) {
 	covers_shutdown();   /* the cover loader reads ms0: */
 	int r = usb_connect();
 	if (r < 0) {
-		logf_("usb: connect failed: %s", usb_error());
+		logf_("usb: connect failed: %s [%s]", usb_error(), usb_trace());
 		covers_init(&lib, lib_dir);
 		snprintf(err_title, sizeof err_title, "Can't connect to PC");
 		snprintf(err_what, sizeof err_what, "USB mode did not start (%s).", usb_error());
@@ -1157,14 +1157,14 @@ static void usb_enter(const char *why) {
 	usb_last_st = -1;
 	usb_loglen = 0;
 	usb_why[0] = 0;
-	logf_("usb: active, state %03X", usb_state());
+	logf_("usb: active, state %03X [%s]", usb_state(), usb_trace());
 }
 
 static void usb_leave(const char *why) {
 	if (!usb_mode) return;
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Reading the Memory Stick\xE2\x80\xA6", ""); gfx_end(); }
 	usb_disconnect();
-	logf_("usb: off (%s) after %u s, state %03X%s%s", why, (now_ms - usb_t0) / 1000, usb_state(),
+	logf_("usb: off (%s) after %u s, state %03X [%s]%s%s", why, (now_ms - usb_t0) / 1000, usb_state(), usb_trace(),
 	      usb_error()[0] ? ", " : "", usb_error());
 	usb_mode = 0;
 	if (usb_loglen) {   /* the lines kept while connected */

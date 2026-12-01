@@ -55,6 +55,7 @@ int devlink_load(const char *dir, char *err, int errlen) {
 	int n = snprintf(args, sizeof args, "%s/EBOOT.PBP", dir) + 1;
 	n += snprintf(args + n, sizeof args - n, "host0:/") + 1;
 	SceUID id = sceKernelLoadModule(prx, 0, NULL);
+	if (id == (int)0x8002013B) { loaded = 1; return 0; }
 	if (id < 0) {
 		int r = device_load_start_module(prx);   /* KUBridge (starts it without args: PSPLink then uses ms0:) */
 		if (r < 0) { snprintf(err, errlen, "PSPLink load error %08X", (unsigned)id); return id; }
@@ -63,6 +64,8 @@ int devlink_load(const char *dir, char *err, int errlen) {
 	}
 	int status = 0;
 	int r = sceKernelStartModule(id, n, args, &status, NULL);
+	/* 0x8002013B: its library is registered already = PSPLink is running (kept from before) */
+	if (r == (int)0x8002013B) { sceKernelUnloadModule(id); loaded = 1; return 0; }
 	if (r < 0) { snprintf(err, errlen, "PSPLink start error %08X", (unsigned)r); return r; }
 	loaded = 1;
 	return 0;
