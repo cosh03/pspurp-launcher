@@ -116,7 +116,7 @@ build host; adapt the host variables or just run `build.sh` locally.
 Other tools:
 
 - `tools/bakefont.sh` / `bakefont.py` – bake the pixel fonts into `src/font_data.h` (1-bit atlas).
-- `tools/mkicons.py` – button icons; `tools/repack.sh` – set `MEMSIZE=1` in a PBP.
+- `tools/mkicons.py` – brand art: XMB ICON0/PIC1 + `src/logo_data.h` (phoenix + splash lockup) from `assets/brand/`; `tools/repack.sh` – set `MEMSIZE=1` in a PBP.
 - `tools/mktestcard.py <dir>` – a test Memory Stick with dummy games (`BIG=150` for the stress list).
 
 ## Testing

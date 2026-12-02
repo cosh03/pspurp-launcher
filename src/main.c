@@ -29,6 +29,7 @@
 #include "syncsum.h"
 #include "pspurp_controls.h"
 #include "pspurp_ctl_edit.h"
+#include "logo_data.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -708,10 +709,37 @@ static void draw_background(void) {
 	gfx_rect(0, 237, SCR_W, SCR_H - 237, HEX(TH_SURFACE, 255));
 }
 
+/* brand pixel art (src/logo_data.h, from tools/mkicons.py): made once into textures, drawn 1:1 or at integer
+ * scale with nearest filtering only */
+static Texture *logo_tex(Texture *t, int *state, const unsigned int *px, int w, int h) {
+	if (*state == 0) {
+		*state = -1;
+		if (tex_alloc(t, w, h) == 0) {
+			for (int y = 0; y < h; y++) memcpy(t->pixels + y * t->stride, px + y * w, w * 4);
+			tex_flush(t);
+			*state = 1;
+		}
+	}
+	return *state > 0 ? t : NULL;
+}
+
 static void draw_wordmark(float alpha) {
+	static Texture t; static int st;
+	Texture *lt = logo_tex(&t, &st, logo_phoenix32, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H);
+	if (lt) gfx_tex(lt, 10, 8, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H, HEX(0xFFFFFF, (int)(255 * alpha)), 0);
 	float y = baseline_mid(FACE_W, 24);
-	gfx_text(FACE_W, 18, y + 2, "PSPURP", col_alpha(C_SHADOW, alpha), ALIGN_LEFT);
-	gfx_text(FACE_W, 16, y, "PSPURP", col_alpha(C_ACCENT, alpha), ALIGN_LEFT);
+	gfx_text(FACE_W, 50, y + 2, "PSPURP", col_alpha(C_SHADOW, alpha), ALIGN_LEFT);
+	gfx_text(FACE_W, 48, y, "PSPURP", col_alpha(C_ACCENT, alpha), ALIGN_LEFT);
+}
+
+/* cold-boot splash: the stacked lockup at 2x on the brand background (#0b0a12), alpha 0..1 */
+static void draw_splash(float alpha) {
+	static Texture t; static int st;
+	int a = (int)(255 * alpha);
+	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0x0B0A12, a));
+	Texture *lt = logo_tex(&t, &st, logo_stacked, LOGO_STACKED_W, LOGO_STACKED_H);
+	if (lt) gfx_tex(lt, (SCR_W - 2 * LOGO_STACKED_W) / 2, (SCR_H - 2 * LOGO_STACKED_H) / 2, 2 * LOGO_STACKED_W,
+	                2 * LOGO_STACKED_H, HEX(0xFFFFFF, a), 0);
 }
 
 static void draw_icon(int icon, float x, float y, uint32_t c) {
@@ -2601,6 +2629,7 @@ int main(int argc, char *argv[]) {
 		if (!strncmp(argv[1], "pspurp-return=", 14)) ret_tag = argv[1] + 14;
 	}
 	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
+	int cold_boot = !ret_tag;   /* the brand splash only on a cold start, not on a return from a game */
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
@@ -2723,7 +2752,8 @@ int main(int argc, char *argv[]) {
 		draw_toast();
 		if (devlink_loaded() && dev_on) draw_dev_badge();
 		unsigned bt = now_ms - boot_t0;
-		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
+		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
+		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		main_at = "gfx_end";
 		gfx_end();
 		main_at = "after frame";

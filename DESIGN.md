@@ -148,8 +148,10 @@ and the PC app) through the generated `src/theme.h`; never hardcode UI colours i
   badges, placeholder titles, section labels (UPPERCASE), paths. Nothing smaller, ever.
 - Atlas: Latin-1 (U+0020–U+00FF) + `· — … ‘ ’ “ ”` (U+00B7 is in Latin-1; add U+2014 U+2026 U+2018
   U+2019 U+201C U+201D). 8-bit alpha, white text tinted by vertex colour. Long text: cut and append "…".
-- Wordmark = the text `PSPURP` in L, colour `#F2F4F7`, tracking +4 px, at x=16, vertically centred on y=24.
-  No icon. (The ICON0/PIC1 use the same wordmark.)
+- Top bar: the 32 px pixel phoenix (`src/logo_data.h`) at (10, 8), then the text `PSPURP` at x=48, vertically
+  centred on y=24. Cold boot (not a return from a game): the stacked brand lockup at 2x on `#0B0A12` for 0.8 s,
+  fading out over 0.3 s. ICON0/PIC1 and `src/logo_data.h` come from `tools/mkicons.py` (sources in
+  `assets/brand/`, the app repo's brand set; integer nearest-neighbour scaling only).
 
 ### Colours
 Background: vertical gradient `#171A21` (y=0) → `#0B0D11` (y=271). Text `#F2F4F7`, secondary `#AEB6C4`,
