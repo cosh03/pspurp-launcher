@@ -329,5 +329,7 @@ right; launcher.log lines also go to stdout (pspsh). The menu plugin loads PSPLi
 players. Remote input: src/pspurp_remote.c (shared with the players and the plugin) reads
 `host0:/pspurp-input` every 50 ms in its own thread (no dev.txt: no thread, no I/O):
 `<seq> press <buttons hex> <lx|-1> <ly|-1> <ms>` is ORed into the pad, `<seq> launch <id>` makes the launcher
-select that game and start it through try_start(). Laptop tools: `<workspace>/psplink-host` (README).
+select that game and start it through try_start(), `<seq> storage open` (home screen only) starts Connect to PC
+with PSPLink's link swapped out ("Don't unplug the cable"; the PC app ejects it and the link comes back). The
+launcher adds `battery=<n|-> charging=<0|1>` to `host0:/pspurp-status` every 20 s. Laptop tools: `<workspace>/psplink-host` (README).
 tools/devboot = `pspurp_boot.prx` (kernel module: `ldstart` it from PSPLink to chain-load the launcher).

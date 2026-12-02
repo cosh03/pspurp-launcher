@@ -1973,29 +1973,9 @@ static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t, power_tick_t;
 static int power_locked;
 static int usb_host_seen, usb_lost, usb_last_st = -1, usb_auto_cable = -1;
 static char usb_why[64];
-
-/* Connect to PC is paused for everyone until the FAT-cache fix (ms0: unassigned around the export) is verified on
- * hardware: only a card whose dev.txt has "usb_storage=1" may use it (tests). Everyone else is sent to the XMB. */
-static int usb_allowed(void) {
-	char p[320], line[120];
-	snprintf(p, sizeof p, "%s/dev.txt", own_dir);
-	FILE *f = fopen(p, "r");
-	if (!f) return 0;
-	int ok = 0;
-	while (fgets(line, sizeof line, f)) ok |= !strncmp(line, "usb_storage=1", 13);
-	fclose(f);
-	return ok;
-}
-
-static void usb_paused_panel(void) {
-	snprintf(err_title, sizeof err_title, "Connect to PC is off for now");
-	snprintf(err_what, sizeof err_what, "It is being fixed. Use the XMB to sync:");
-	snprintf(err_path, sizeof err_path, "Settings \xE2\x80\xBA USB Connection on the XMB.");
-	open_panel(P_ERROR, 0);
-}
+static int usb_remote;   /* this export was asked for by the PC (developer mode, "storage open" over host0:) */
 
 static void usb_auto_arm(void) {
-	if (!usb_allowed()) return;
 	/* starts the drivers (not the storage device) so the cable state can be read; a cable already in
 	 * when this runs does not count: only plugging it in does */
 	if (usb_prepare() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
@@ -2075,7 +2055,6 @@ static int usb_apply_pending(void) {
 
 static void usb_enter(const char *why) {
 	if (usb_mode) return;
-	if (!usb_allowed()) { logf_("usb: connect (%s) refused: paused (no usb_storage=1 in dev.txt)", why); usb_paused_panel(); return; }
 	logf_("usb: connect (%s), state %03X", why, usb_state());
 	if (lib.count) state_save(&st, &lib, state_path);
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
@@ -2084,6 +2063,10 @@ static void usb_enter(const char *why) {
 	if (usb_session_write() < 0) logf_("usb: could not write %s", USB_SESSION);
 	log_flush();   /* the stick goes to the PC next: the lines from here wait in the ring */
 	log_block = 1;
+	/* developer mode: the remote-input poller off host0: before PSPLink's link is stopped (it waits 1.5 s of
+	 * live link again after the pause) */
+	pspurp_remote_pause(1);
+	sceKernelDelayThread(150000);
 	int r = usb_connect();
 	if (r >= 0) {
 		/* no sleep while the PC owns the stick: power switch and auto sleep (ticked in the loop) */
@@ -2092,6 +2075,9 @@ static void usb_enter(const char *why) {
 		logf_("usb: power lock %08X", (unsigned)pl);
 	}
 	if (r < 0) {
+		log_block = 0;
+		pspurp_remote_pause(0);
+		usb_remote = 0;
 		sceIoRemove(USB_SESSION);
 		logf_("usb: connect failed: %s [%s]", usb_error(), usb_trace());
 		covers_init(&lib, lib_dir);
@@ -2143,6 +2129,8 @@ static void usb_leave(const char *why) {
 	}
 	usb_mode = 0;
 	log_block = 0;
+	usb_remote = 0;
+	pspurp_remote_pause(0);   /* PSPLink's link is back (developer mode) */
 	log_flush();   /* the lines kept while connected */
 	if (usb_apply_pending()) {
 		/* the PC updated the launcher: start the new one (state is saved; it comes back on the same game) */
@@ -2207,7 +2195,7 @@ static void draw_usb(void) {
 	/* the PSP can't see the PC's reads/writes (usbstor reports no activity: state stays 222, no events),
 	 * so the connected state gets a gentle "ready" animation instead of a fake progress: three pixel
 	 * dots stepping after the status line */
-	const char *stl = usb_host_seen ? "Your PC can sync now" : "Waiting for the PC";
+	const char *stl = usb_remote ? "Don't unplug the cable" : usb_host_seen ? "Your PC can sync now" : "Waiting for the PC";
 	float sw = text_width(FACE_M, stl), sx = (int)(240 - (sw + 24) / 2);
 	gfx_text(FACE_M, sx, baseline_top(FACE_M, iy + 80), stl, usb_host_seen ? C_TEXT : C_TEXT2, ALIGN_LEFT);
 	for (int i = 0; i < 3; i++) {
@@ -2215,12 +2203,12 @@ static void draw_usb(void) {
 		gfx_rect(sx + sw + 5 + i * 7, iy + 89, 3, 3, on ? C_ACCENT : HEX(TH_SEL, 255));
 	}
 	int warn = usb_warn_t && now_ms - usb_warn_t < 4000;
-	const char *l2 = warn ? "The PC still has the Memory Stick. Press Circle again to leave anyway."
-	                      : "When it's done, eject the PSP on the PC. Your games show up here.";
+	const char *l2 = warn ? "The PC still has it. Press Circle again to leave anyway."
+	               : usb_remote ? "Eject it in PSPURP on the PC to come back here."
+	                            : "When it's done, eject the PSP on the PC. Your games show up here.";
 	char fit[200];
 	gfx_text(FACE_S, 240, baseline_top(FACE_S, iy + 104), text_fit(FACE_S, l2, pw - 24, fit, sizeof fit),
 	         warn ? C_WARN : C_MUTED, ALIGN_CENTER);
-	gfx_text(FACE_S, 240, baseline_top(FACE_S, iy + 120), "Sleep is blocked while connected.", C_MUTED, ALIGN_CENTER);
 	float hw = 19 + text_width(FACE_S, "Disconnect");
 	hint(ICON_CIRCLE, (int)(240 - hw / 2), 254, "Disconnect", 1);
 }
@@ -2299,6 +2287,30 @@ static void dev_launch(void) {
 	if (!in_view) st.filter = -1;
 	rebuild_view(gi);
 	try_start();
+}
+
+/* "storage open" from the PC app (developer mode): Connect to PC without touching the PSP. PSPLink's link is
+ * stopped for the export and started again when the PC ejects the stick (usb_connect / usb_disconnect). */
+static void dev_storage(void) {
+	if (!pspurp_remote_storage()) return;
+	logf_("dev: storage requested by the PC");
+	if (panel) panel = panel_closing = 0;
+	usb_remote = 1;
+	usb_enter("pc request");
+	if (!usb_mode) usb_remote = 0;
+}
+
+/* developer mode: battery in host0:/pspurp-status for the PC app (every 20 s) */
+static void dev_battery(void) {
+	static unsigned t;
+	if (t && now_ms - t < 20000) return;
+	t = now_ms;
+	DeviceInfo d2 = dev;
+	device_poll_power(&d2);
+	char kv[48];
+	if (d2.battery_percent >= 0) snprintf(kv, sizeof kv, "battery=%d charging=%d", d2.battery_percent, DEVICE_CHARGER(&d2) ? 1 : 0);
+	else snprintf(kv, sizeof kv, "battery=- charging=%d", DEVICE_CHARGER(&d2) ? 1 : 0);
+	pspurp_remote_set_extra(kv);
 }
 
 static void draw_toast(void) {
@@ -2622,7 +2634,7 @@ int main(int argc, char *argv[]) {
 	sync_check();   /* a sync through a card reader: the summary at the next start */
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
-	if (dev_on) logf_("boot: after dev start + usb auto (%s)", st.usb_auto ? "auto on, paused" : "auto off");
+	if (dev_on) logf_("boot: after dev start + usb auto (%s)", st.usb_auto ? "auto on" : "auto off");
 	unsigned boot_frames = 0;
 
 	while (!exit_requested) {
@@ -2652,6 +2664,7 @@ int main(int argc, char *argv[]) {
 		if (!held) handle_input(&in);
 		if (!panel && !starting && !held) dev_combo(in.held);
 		if (devlink_loaded() && !starting && !held) dev_launch();
+		if (devlink_loaded() && !starting && !held) { dev_battery(); dev_storage(); }
 		/* Connect when the cable is plugged in (Settings): the cable going from out to in, on the home screen */
 		if (st.usb_auto && !dev_on && !held && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
 			usb_auto_t = now_ms;

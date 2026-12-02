@@ -8,6 +8,7 @@
  * tools (psplink-host press.sh, stick.sh, launch.sh) write the file, one command per line:
  *     <seq> press <buttons hex> <lx|-1> <ly|-1> <ms>
  *     <seq> launch <game id>
+ *     <seq> storage open          (the launcher: switch the link to USB storage; see pspurp_remote_storage)
  * A seq not seen before starts the command; a press lasts <ms> from when the PSP first read it.
  *
  * Owner detection: apply() looks at the HARDWARE pad (before the remote buttons are ORed in). A real press or a
@@ -34,7 +35,8 @@ static volatile int started, active, paused;
 static volatile unsigned r_mask;
 static volatile int r_lx = -1, r_ly = -1;
 static volatile unsigned long long r_until;
-static unsigned last_seq[2] = {0xFFFFFFFF, 0xFFFFFFFF};   /* press, launch */
+static unsigned last_seq[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};   /* press, launch, storage */
+static volatile int storage_pending;
 static char launch_id[48];
 static volatile int launch_pending;
 
@@ -46,7 +48,7 @@ static unsigned long long now_us(void) { return sceKernelGetSystemTimeWide(); }
 static volatile unsigned long long owner_last;   /* last real press / stick movement, 0 = none yet */
 static volatile unsigned owner_count;            /* bumps with every owner input (poller writes when it changed) */
 static int owner_on;
-static char game_id[48] = "", writer[24] = "";
+static char game_id[48] = "", writer[24] = "", extra[48] = "";
 static void (*log_hook)(const char *);
 static void owner_log(const char *what) {
 	if (log_hook) log_hook(what);
@@ -55,6 +57,7 @@ static void owner_log(const char *what) {
 static void scopy(char *d, const char *s, int len) { int n = 0; while (s && s[n] && n < len - 1) { d[n] = s[n]; n++; } d[n] = 0; }
 void pspurp_remote_set_game(const char *id, const char *who) { scopy(game_id, id, sizeof game_id); scopy(writer, who, sizeof writer); }
 void pspurp_remote_set_log(void (*fn)(const char *)) { log_hook = fn; }
+void pspurp_remote_set_extra(const char *kv) { scopy(extra, kv, sizeof extra); }
 unsigned pspurp_remote_owner_ms(void) {
 	return owner_last ? (unsigned)(now_us() - owner_last) / 1000 : 0xFFFFFFFF;
 }
@@ -108,6 +111,11 @@ static void parse_line(const char *p) {
 		last_seq[1] = seq;
 		word(p, launch_id, sizeof launch_id);
 		if (launch_id[0]) launch_pending = 1;
+	} else if (streq(w, "storage")) {
+		if (seq == last_seq[2]) return;
+		last_seq[2] = seq;
+		word(p, w, sizeof w);
+		if (streq(w, "open")) storage_pending = 1;
 	}
 }
 
@@ -154,6 +162,7 @@ static void status_write(void) {
 	p = cat(p, owner_on ? "1" : "0");
 	p = cat(p, " writer=");
 	p = cat(p, writer[0] ? writer : "-");
+	if (extra[0]) { p = cat(p, " "); p = cat(p, extra); }
 	cat(p, "\n");
 	int same = 1;
 	for (int i = 0; i < (int)sizeof st && same; i++) { if (st[i] != last_status[i]) same = 0; if (!st[i]) break; }
@@ -242,6 +251,12 @@ void pspurp_remote_apply(SceCtrlData *pad) {
 	pad->Buttons |= r_mask;
 	if (r_lx >= 0) pad->Lx = (unsigned char)(r_lx > 255 ? 255 : r_lx);
 	if (r_ly >= 0) pad->Ly = (unsigned char)(r_ly > 255 ? 255 : r_ly);
+}
+
+int pspurp_remote_storage(void) {
+	if (!storage_pending) return 0;
+	storage_pending = 0;
+	return 1;
 }
 
 int pspurp_remote_launch(char *id, int len) {

@@ -20,6 +20,10 @@ void pspurp_remote_apply(SceCtrlData *pad);
 unsigned pspurp_remote_buttons(void);
 /* a pending "launch <id>" command (once), else 0 */
 int pspurp_remote_launch(char *id, int len);
+/* a pending "storage open" command (once), else 0: only the launcher acts on it */
+int pspurp_remote_storage(void);
+/* extra "key=value" words appended to host0:/pspurp-status (e.g. "battery=87"); "" = none */
+void pspurp_remote_set_extra(const char *kv);
 /* 1 while the poller runs (developer mode with dev.txt) */
 int pspurp_remote_active(void);
 /* owner detection (see pspurp_remote.c): what runs (game id or "launcher") and who writes the status */
