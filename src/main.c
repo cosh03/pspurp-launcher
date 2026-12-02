@@ -298,21 +298,41 @@ static int exit_callback(int a, int b, void *c) {
  * and sets state; it does no Memory Stick, host0: or tty I/O. From the power switch / suspend until the wake
  * has settled (pw_hold): no cover or saves lookups, no input, the remote-input poller paused; launcher.log and
  * the PSPLink console wait in the ring (see logf_).
- * Developer mode, PSPLink's USB link (it must be down before the suspend: a live usbhostfs session can block
- * the resume). One owner restarts it: the menu plugin when it is loaded in the launcher (it stops the link in
- * its own power callback and starts it 1.2 s after the wake), else the launcher. While PSPLink is loaded the
- * launcher holds scePowerLock: on the power switch the trace thread waits up to 0.6 s for the link to go down
- * (then the plugin owns it this time), else stops it itself (then the launcher owns it), and only then unlocks
- * so the suspend goes on. Relocked when the wake settles. Without the lock the launcher stops it at once.
+ * Developer mode, PSPLink's USB link: it must be down before the suspend (a live usbhostfs session can block
+ * the resume). The launcher never holds scePowerLock across idle time (a held lock kept the suspend from ever
+ * starting, and the firmware then powered the PSP off); only USB storage mode locks, while the stick is the PC's.
+ * The power callback itself takes the link down: it hands the USB stop to the "pspurp usbdown" thread and waits
+ * at most 100 ms for it, so the callback always returns at once. The launcher is the only owner of the link here
+ * (the menu plugin is loaded in the launcher too, but leaves the link alone there and keeps its console quiet
+ * until 3 s after a wake): back 1.2 s after RESUME_COMPLETE, remote polling 1.5 s after that.
  * The trace thread also tells a sleep from the clocks (RTC jumped, system timer did not) in case no callback
  * came at all, and logs where the main loop stalls. */
 static volatile int pw_flags, pw_suspending;
 static volatile unsigned pw_resume_t, pw_switch_t, pw_cb_resume_t;
-static volatile int pw_unlock_req, dev_lock;
 static int pw_cb_code = -1, pw_cb_uid = -1;
-/* who stopped PSPLink's link at the last suspend, so who starts it again: 1 the menu plugin (the link went down
- * while the launcher waited), 0 the launcher. A user-mode EBOOT can't look the kernel plugin up by name. */
-static volatile int menu_plugin;
+/* the USB stop on suspend: the callback signals usbdn_req and waits up to 100 ms on usbdn_done */
+static SceUID usbdn_req = -1, usbdn_done = -1;
+static volatile int pw_usb_res, pw_usb_ms, pw_usb_new;   /* 1 stopped, 0 nothing to stop, -1 timed out */
+static int usbdown_thread(SceSize args, void *argp) {
+	for (;;) {
+		if (sceKernelWaitSema(usbdn_req, 1, NULL) < 0) return 0;
+		usb_dev_sleep();
+		sceKernelSignalSema(usbdn_done, 1);
+	}
+	return 0;
+}
+static void pw_usb_stop(void) {
+	unsigned t0 = ms_now();
+	if (usbdn_req < 0 || usbdn_done < 0) { pw_usb_res = usb_dev_sleep(); }
+	else {
+		while (sceKernelPollSema(usbdn_done, 1) >= 0) {}   /* a late done from an earlier timed-out stop */
+		sceKernelSignalSema(usbdn_req, 1);
+		SceUInt to = 100000;
+		pw_usb_res = sceKernelWaitSema(usbdn_done, 1, &to) >= 0 ? 1 : -1;
+	}
+	pw_usb_ms = ms_now() - t0;
+	pw_usb_new = 1;
+}
 #define PW_EV 16
 static volatile unsigned pw_ev_flags[PW_EV], pw_ev_t[PW_EV], pw_ev_n;
 static volatile unsigned main_beat;
@@ -332,10 +352,7 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pw_woke_t = 0;
 			pw_switch_t = ms_now() | 1;
 			pspurp_remote_pause(1);
-			if (devlink_loaded()) {
-				if (dev_lock) pw_unlock_req = 1;   /* trace thread: link down (plugin or launcher), then unlock */
-				else { menu_plugin = 0; usb_dev_sleep(); }   /* no lock: the suspend won't wait, down at once */
-			}
+			if (devlink_loaded()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
 		}
 	}
 	if (flags & PSP_POWER_CB_RESUME_COMPLETE) {
@@ -355,10 +372,6 @@ static int callback_thread(SceSize args, void *argp) {
 	pw_cb_code = r;
 	sceKernelSleepThreadCB();
 	return 0;
-}
-static void dev_relock(void) {
-	if (dev_lock || !devlink_loaded() || pw_cb_code < 0) return;   /* no callback: never block the switch */
-	if (scePowerLock(0) >= 0) dev_lock = 1;
 }
 
 /* the console (pspsh) copy of the log: developer mode, link up 1.5 s, no sleep under way */
@@ -408,16 +421,10 @@ static int trace_thread(SceSize args, void *argp) {
 			      f & PSP_POWER_CB_RESUME_COMPLETE ? " resume-complete" : "");
 			ev_seen++;
 		}
-		if (pw_unlock_req) {
-			unsigned t0 = ms_now();
-			while ((sceUsbGetState() & USB_ST_ACTIVATED) && ms_now() - t0 < 600) sceKernelDelayThread(20000);
-			int still = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
-			menu_plugin = !still;
-			if (still) usb_dev_sleep();
-			logf_("power: PSPLink link %s after %u ms (state %03X)%s", still ? "still up: stopped by the launcher" : "down (menu plugin)",
-			      ms_now() - t0, sceUsbGetState(), dev_lock ? ", power lock released" : "");
-			pw_unlock_req = 0;
-			if (dev_lock) { scePowerUnlock(0); dev_lock = 0; }
+		if (pw_usb_new) {
+			pw_usb_new = 0;
+			logf_("power: suspend: PSPLink link %s in %d ms (state %03X)",
+			      pw_usb_res < 0 ? "stop timed out, returned anyway" : "stopped", pw_usb_ms, sceUsbGetState());
 		}
 		/* a sleep the callback missed: the RTC moved on, the system timer did not. Settled 3 s later: a resume
 		 * callback since the window began = fine, none = the wake path is started from here. */
@@ -1888,8 +1895,7 @@ static void dev_start(int from_combo) {
 	pspurp_remote_set_log(owner_log_line);
 	pspurp_remote_start(0);
 	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
-	dev_relock();
-	logf_("dev: sleep: power callback %08X, power lock %s", (unsigned)pw_cb_code, dev_lock ? "held" : "not held");
+	logf_("dev: sleep: power callback %08X, no power lock (the link stops in the suspend callback)", (unsigned)pw_cb_code);
 	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
 }
 
@@ -2154,25 +2160,20 @@ static int power_frame(void) {
 		covers_retry_failed();
 		save_checked_for = -1;
 		logf_("power: wake, main loop running (flags %08X)%s", (unsigned)pw_flags,
-		      !devlink_loaded() ? "" : menu_plugin == 1 ? ", the menu plugin restarts the PSPLink link" : ", the launcher restarts the PSPLink link");
+		      devlink_loaded() ? ", PSPLink link back at 1.2 s" : "");
 	}
 	if (pw_wake_t) {
 		unsigned dt = now_ms - pw_wake_t;
 		int done = 0;
 		if (devlink_loaded()) {
 			int act = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
-			/* the launcher's link: back at 1.2 s (a stale one, if the suspend came before the stop, first goes down);
-			 * the plugin's: it restarts it at 1.2 s; the launcher only steps in when it is still down at 3 s */
-			int mine = menu_plugin != 1 ? dt >= 1200 : dt >= 3000 && !act;
-			if (!pw_link_t && mine) {
+			/* back at 1.2 s (a stale link, if the suspend came before the stop, first goes down) */
+			if (!pw_link_t && dt >= 1200) {
 				char b[96];
 				main_at = "wake: PSPLink link restart";
 				if (!usb_dev_down() && act) usb_dev_sleep();
 				usb_dev_wake(b, sizeof b);
-				logf_("power: PSPLink link %s (by the launcher)", b);
-				pw_link_t = now_ms | 1;
-			} else if (!pw_link_t && menu_plugin == 1 && act && dt >= 1200) {
-				logf_("power: PSPLink link back (menu plugin), state %03X", sceUsbGetState());
+				logf_("power: PSPLink link %s", b);
 				pw_link_t = now_ms | 1;
 			}
 			done = (pw_link_t && now_ms - pw_link_t >= 1500) || dt >= 8000;
@@ -2181,8 +2182,7 @@ static int power_frame(void) {
 			pw_wake_t = pw_link_t = 0;
 			pw_hold = 0;
 			pspurp_remote_pause(0);
-			dev_relock();
-			logf_("power: wake settled (usb %03X%s)", sceUsbGetState(), dev_lock ? ", power lock held" : "");
+			logf_("power: wake settled (usb %03X)", sceUsbGetState());
 		}
 	}
 	/* the power switch moved but no suspend followed (10 s): everything back */
@@ -2193,7 +2193,6 @@ static int power_frame(void) {
 		pw_asleep = 0;
 		pw_hold = 0;
 		pspurp_remote_pause(0);
-		dev_relock();
 		logf_("power: switch without a sleep%s%s", b[0] ? ", PSPLink link " : "", b);
 	}
 	return pw_hold;
@@ -2204,6 +2203,10 @@ int main(int argc, char *argv[]) {
 	scePowerSetClockFrequency(333, 333, 166);
 	pspSdkDisableFPUExceptions();
 	trace_start();
+	usbdn_req = sceKernelCreateSema("pspurp usbdn req", 0, 0, 1, NULL);
+	usbdn_done = sceKernelCreateSema("pspurp usbdn done", 0, 0, 1, NULL);
+	SceUID uth = sceKernelCreateThread("pspurp usbdown", usbdown_thread, 0x10, 0x1000, PSP_THREAD_ATTR_USER, NULL);
+	if (uth >= 0) sceKernelStartThread(uth, 0, NULL);
 	SceUID th = sceKernelCreateThread("pspurp callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 
@@ -2372,7 +2375,6 @@ int main(int argc, char *argv[]) {
 	}
 	if (usb_mode) usb_disconnect();   /* HOME while connected: the stick goes back before anything is written */
 	if (power_locked) { scePowerUnlock(0); power_locked = 0; }
-	if (dev_lock) { scePowerUnlock(0); dev_lock = 0; }
 	usb_mode = 0;
 	log_block = 0;
 	if (lib.count) state_save(&st, &lib, state_path);
