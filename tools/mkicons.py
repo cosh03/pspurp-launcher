@@ -2,7 +2,7 @@
 """PSPURP brand artwork for the launcher (runs on the PC, Pillow + numpy):
   assets/ICON0.PNG (144x80)  phoenix 64 at 1x + the PSPURP wordmark at 1x, on #0b0a12
   assets/PIC1.PNG  (480x272) phoenix at 3x + wordmark/tagline at 1x, on #0b0a12
-  src/logo_data.h            phoenix 32 (top-bar logo) + stacked lockup (boot splash), RGBA as PSP ABGR words
+  src/logo_data.h            phoenix 32 (top-bar logo) + stacked lockup (boot splash), palette-indexed (PSP ABGR palette)
 Sources: assets/brand/ (copied from the app repo's assets/brand). Pixel art: integer nearest-neighbour only."""
 from pathlib import Path
 
@@ -48,11 +48,18 @@ pic.convert('RGB').save(ROOT / 'assets' / 'PIC1.PNG')
 
 
 def carr(name, im):
+    """palette-indexed: uint8 index per pixel + a uint32 palette (PSP ABGR words; index 0 = transparent)"""
     a = np.array(im, dtype=np.uint32)
     words_ = a[..., 0] | (a[..., 1] << 8) | (a[..., 2] << 16) | (a[..., 3] << 24)
-    flat = ', '.join(f'0x{v:08X}' for v in words_.ravel())
-    return (f'#define {name.upper()}_W {im.width}\n#define {name.upper()}_H {im.height}\n'
-            f'static const unsigned int {name}[{im.width * im.height}] = {{{flat}}};\n')
+    words_[a[..., 3] == 0] = 0
+    pal = [0] + sorted(set(int(v) for v in words_.ravel()) - {0})
+    assert len(pal) <= 256
+    idx = {v: i for i, v in enumerate(pal)}
+    U = name.upper()
+    return (f'#define {U}_W {im.width}\n#define {U}_H {im.height}\n'
+            f'static const unsigned int {name}_pal[{len(pal)}] = {{{", ".join(f"0x{v:08X}" for v in pal)}}};\n'
+            f'static const unsigned char {name}[{im.width * im.height}] = '
+            f'{{{",".join(str(idx[int(v)]) for v in words_.ravel())}}};\n')
 
 
 (ROOT / 'src' / 'logo_data.h').write_text(

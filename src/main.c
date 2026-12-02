@@ -711,11 +711,12 @@ static void draw_background(void) {
 
 /* brand pixel art (src/logo_data.h, from tools/mkicons.py): made once into textures, drawn 1:1 or at integer
  * scale with nearest filtering only */
-static Texture *logo_tex(Texture *t, int *state, const unsigned int *px, int w, int h) {
+static Texture *logo_tex(Texture *t, int *state, const unsigned char *px, const unsigned int *pal, int w, int h) {
 	if (*state == 0) {
 		*state = -1;
 		if (tex_alloc(t, w, h) == 0) {
-			for (int y = 0; y < h; y++) memcpy(t->pixels + y * t->stride, px + y * w, w * 4);
+			for (int y = 0; y < h; y++)
+				for (int x = 0; x < w; x++) t->pixels[y * t->stride + x] = pal[px[y * w + x]];
 			tex_flush(t);
 			*state = 1;
 		}
@@ -725,7 +726,7 @@ static Texture *logo_tex(Texture *t, int *state, const unsigned int *px, int w, 
 
 static void draw_wordmark(float alpha) {
 	static Texture t; static int st;
-	Texture *lt = logo_tex(&t, &st, logo_phoenix32, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H);
+	Texture *lt = logo_tex(&t, &st, logo_phoenix32, logo_phoenix32_pal, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H);
 	if (lt) gfx_tex(lt, 10, 8, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H, HEX(0xFFFFFF, (int)(255 * alpha)), 0);
 	float y = baseline_mid(FACE_W, 24);
 	gfx_text(FACE_W, 50, y + 2, "PSPURP", col_alpha(C_SHADOW, alpha), ALIGN_LEFT);
@@ -737,7 +738,7 @@ static void draw_splash(float alpha) {
 	static Texture t; static int st;
 	int a = (int)(255 * alpha);
 	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0x0B0A12, a));
-	Texture *lt = logo_tex(&t, &st, logo_stacked, LOGO_STACKED_W, LOGO_STACKED_H);
+	Texture *lt = logo_tex(&t, &st, logo_stacked, logo_stacked_pal, LOGO_STACKED_W, LOGO_STACKED_H);
 	if (lt) gfx_tex(lt, (SCR_W - 2 * LOGO_STACKED_W) / 2, (SCR_H - 2 * LOGO_STACKED_H) / 2, 2 * LOGO_STACKED_W,
 	                2 * LOGO_STACKED_H, HEX(0xFFFFFF, a), 0);
 }
