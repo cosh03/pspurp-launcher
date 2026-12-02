@@ -18,6 +18,7 @@ typedef struct {
 
 void gfx_init(void);
 void gfx_term(void);
+void gfx_resume(void);   /* after a sleep: display latched again */
 void gfx_begin(uint32_t clear);
 void gfx_end(void);             /* finish, sync, wait vblank, flip */
 

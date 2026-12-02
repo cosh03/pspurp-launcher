@@ -149,3 +149,8 @@ int cover_request(int game) {
 }
 
 int covers_busy(void) { return job_slot >= 0; }
+/* after a sleep: covers whose read failed around it are loaded again */
+void covers_retry_failed(void) {
+	for (int i = 0; i < COVER_SLOTS; i++)
+		if (slots[i].state == COVER_FAILED && slots[i].tex.pixels) { slots[i].game = -1; slots[i].state = COVER_NONE; }
+}

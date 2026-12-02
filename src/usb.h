@@ -25,4 +25,10 @@ int usb_prepared(void);
 /* 1 when ms0: could not be assigned again after the export: nothing may touch ms0: (restart the PSP) */
 int usb_ms_lost(void);
 
+/* developer mode (PSPLink's usbhostfs on the bus) across a sleep: stop its link on suspend (from the power
+ * callback: no waiting, no Memory Stick I/O), start it again ~1.2 s after the wake (out: the codes, for the log) */
+int usb_dev_sleep(void);
+int usb_dev_down(void);
+void usb_dev_wake(char *out, int len);
+
 #endif

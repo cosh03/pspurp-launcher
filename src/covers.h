@@ -15,4 +15,5 @@ void covers_frame(void);                     /* once per frame, before drawing *
 const Texture *cover_get(int game, int *state, unsigned *age_ms); /* NULL unless ready; marks it used */
 int cover_request(int game);                 /* queues a load if not cached (one at a time) */
 int covers_busy(void);
+void covers_retry_failed(void);   /* after a sleep */
 #endif

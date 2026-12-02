@@ -66,6 +66,16 @@ void gfx_init(void) {
 
 void gfx_term(void) { sceGuTerm(); }
 
+/* after a wake: the display is latched again from the last shown buffer (the vcount the flip logic keeps may
+ * not match the display's any more) the next frame redraws everything */
+void gfx_resume(void) {
+	void *last = pspurp_flip_last(&flip);
+	void *bufs[3] = { last, NULL, NULL };
+	int k = 1;
+	for (int i = 0; i < flip.n && k < 3; i++) if (flip.buf[i] != last) bufs[k++] = flip.buf[i];
+	pspurp_flip_init(&flip, 3, bufs, BUF_W, PSP_DISPLAY_PIXEL_FORMAT_8888);
+}
+
 void gfx_begin(uint32_t clear) {
 	draw_buf = pspurp_flip_next_draw(&flip);
 	sceGuStart(GU_DIRECT, list);

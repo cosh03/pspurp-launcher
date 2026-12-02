@@ -177,3 +177,31 @@ unsigned usb_events(void) {
 	return bits;
 }
 int usb_state_raw(void) { return sceUsbGetState(); }
+
+/* ---- developer mode across sleep (same steps as the menu plugin, pspurp-menu ebde0cc) ----
+ * PSPLink's USB link does not survive a suspend. On suspend its USB function, its usbhostfs driver and the
+ * bus are stopped: usbhostfs deletes its semaphores / event flags, so threads waiting in host0: calls fail
+ * instead of hanging. After the wake they are started again. The menu plugin (loaded in the launcher too)
+ * may do the same: both steps check the state first and a second stop / start only returns an error code. */
+static volatile int dev_down, dev_codes[3];
+int usb_dev_sleep(void) {
+	if (dev_down || stor_started || active) return 0;   /* USB storage owns the bus (power locked anyway) */
+	dev_codes[0] = (sceUsbGetState() & USB_ST_ACTIVATED) ? sceUsbDeactivate(PID_HOSTFS) : 0;
+	dev_codes[1] = sceUsbStop(HOSTFS_DRIVER, 0, 0);
+	dev_codes[2] = sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, 0);
+	dev_down = 1;
+	return 1;
+}
+int usb_dev_down(void) { return dev_down; }
+void usb_dev_wake(char *out, int len) {
+	if (!dev_down) { snprintf(out, len, "not stopped"); return; }
+	int n = snprintf(out, len, "stopped %X %X %X / ", (unsigned)dev_codes[0], (unsigned)dev_codes[1], (unsigned)dev_codes[2]);
+	if (sceUsbGetState() & USB_ST_ACTIVATED) snprintf(out + n, len - n, "already back (menu plugin)");
+	else {
+		int a = sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
+		int b = sceUsbStart(HOSTFS_DRIVER, 0, 0);
+		int c = sceUsbActivate(PID_HOSTFS);
+		snprintf(out + n, len - n, "restarted %X %X %X", (unsigned)a, (unsigned)b, (unsigned)c);
+	}
+	dev_down = 0;
+}
