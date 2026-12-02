@@ -144,4 +144,4 @@ Other tools:
 
 ## License
 
-MIT – see [LICENSE](LICENSE). Third-party parts keep their own licences (above).
+MIT – see [LICENSE](LICENSE). Copyright (c) 2026 PSPURP contributors. Third-party parts keep their own licences (above).
