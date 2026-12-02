@@ -98,6 +98,39 @@ int main(void) {
     CHECK(pspurp_controls_load(&c, dir, "tic80") == 0); CHECK(c.source == PCTL_SRC_BUILTIN);
     snprintf(buf, sizeof buf, "rm -rf '%s'", dir); system(buf);
 
+    /* stage 3: format round trip, safe write, .new fallback */
+    {
+        pspurp_controls a2, b2;
+        char text[2048], d3[] = "/tmp/pctl3XXXXXX", f[300];
+        pspurp_controls_clear(&a2);
+        strcpy(a2.engine, "love"); strcpy(a2.preset, "love-keyboard"); strcpy(a2.name, "My preset 1");
+        strcpy(a2.stick, "mouse"); strcpy(a2.act[PCTL_CROSS], "key:space ~key:return"); strcpy(a2.act[PCTL_START], "none");
+        strcpy(a2.mouse_act[PCTL_CROSS], "mouse:1");
+        int n = pspurp_controls_format(&a2, 0, text, sizeof text);
+        CHECK(n > 0 && strstr(text, "version = 1\n") == text && strstr(text, "\nmouse.CROSS = mouse:1\n"));
+        pspurp_controls_clear(&b2);
+        pspurp_controls_parse(&b2, text, 0);
+        CHECKS(b2.act[PCTL_CROSS], "key:space ~key:return"); CHECKS(b2.stick, "mouse"); CHECKS(b2.preset, "love-keyboard");
+        CHECKS(b2.mouse_act[PCTL_CROSS], "mouse:1"); CHECKS(b2.act[PCTL_START], "none"); CHECKS(b2.act[PCTL_UP], "");
+        n = pspurp_controls_format(&a2, "user-psp-1", text, sizeof text);
+        CHECK(n > 0 && strncmp(text, "[user-psp-1]\nengine = love\nname = My preset 1\n", 46) == 0 && !strstr(text, "preset ="));
+        pspurp_controls_clear(&b2);
+        CHECK(pspurp_controls_parse(&b2, text, "user-psp-1") > 0); CHECKS(b2.name, "My preset 1");
+        CHECK(pspurp_controls_format(&a2, 0, text, 40) == -1);
+        CHECK(mkdtemp(d3));
+        snprintf(f, sizeof f, "%s/controls.cfg", d3);
+        write_file(f, "old\n");
+        n = pspurp_controls_format(&a2, 0, text, sizeof text);
+        CHECK(pspurp_controls_write_file(f, text, n) == 0);
+        CHECK(pspurp_controls_load(&b2, d3, "love") == 1); CHECKS(b2.act[PCTL_CROSS], "key:space ~key:return");
+        snprintf(f, sizeof f, "%s/controls.cfg.new", d3);
+        CHECK(access(f, F_OK) != 0);
+        rename((snprintf(text, sizeof text, "%s/controls.cfg", d3), text), f);   /* cut off after the remove */
+        CHECK(pspurp_controls_load(&b2, d3, "love") == 1); CHECKS(b2.name, "My preset 1");
+        snprintf(text, sizeof text, "rm -rf '%s'", d3); system(text);
+        CHECK(pspurp_controls_changed() == 0 && pspurp_controls_signal() == 0);
+    }
+
     /* system lines */
     {
         int n = 0; while (pspurp_controls_system("love", n)) n++;

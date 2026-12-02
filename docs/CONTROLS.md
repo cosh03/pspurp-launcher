@@ -69,3 +69,26 @@ mouse; AGS Select+L screen mode, Select+Square F5, Select+Triangle F7; EasyRPG S
 player's built-in behaviour (`c` then holds the engine default for display). `pspurp_action_next` iterates a value,
 `pspurp_controls_label` gives list text, `pspurp_controls_system(engine, i)` the shortcut lines. Host tests:
 `make -C tests/controls`.
+
+## Stage 3: in-game editor + live apply
+
+The HOME menu's Controls page edits the running game's controls. Files it reads (all written by the app at sync):
+
+| File | Content |
+|---|---|
+| `ms0:/PSP/PSPURP/controls/actions-<engine>.txt` | the actions a button can take for that engine, one per line: `<action>` TAB `<label>` (`#` comments), in the app editor's order |
+| `games/<id>/controls-auto.cfg` | the game's detected "Auto" mapping (controls.cfg format), only when detection found something |
+| `games/<id>/controls-rmp.txt` | RetroArch games: the card paths (relative to the card root) of the game's `.rmp` remap files, one per line |
+| `games/<id>/controls-seen.txt` | LÖVE: keys the game polled that no button sends (written by the player) |
+
+It writes `controls.cfg` (and for RetroArch the `.rmp` files, applied at the next launch) with
+`pspurp_controls_write_file` (`.new` + remove + rename; a reader that finds only `controls.cfg.new` uses it), and
+"Save as new preset" appends a `[user-psp-<n>]` section named `My preset <n>` to `presets.cfg` (the app takes it
+into its presets at the next two-way sync; rename it there). It writes only after the game runs again (no file I/O
+while the game is paused), then calls `pspurp_controls_signal()`.
+
+Live apply: players create the `PSPURP_CTL` event flag at start (`pspurp_controls_watch(game_dir)`) and call
+`pspurp_controls_changed()` from their input code; it polls the flag at most once a second (no file I/O) and returns
+1 once after each signal, when the player reloads `controls.cfg` and re-applies it without restarting the game.
+`-DPCTL_RELOAD_SELFTEST` builds copy `<game>/controls.cfg.next` over `controls.cfg` about 8 s after start and
+signal themselves (PPSSPP tests).
