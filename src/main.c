@@ -1655,6 +1655,8 @@ static void show_toast(const char *msg) { snprintf(toast, sizeof toast, "%s", ms
 /* developer mode as the user set it (dev.txt); PSPLink itself stays loaded until PSPURP restarts.
  * Cable rules: dev mode on = the cable is PC control (PSPLink); "Connect when the cable is plugged in" is
  * skipped then, and Settings > Connect to PC switches the link to storage for the sync and back after. */
+static void owner_log_line(const char *what) { logf_("owner: %s", what); }
+
 static void dev_start(int from_combo) {
 	char dir[200], err[160];
 	if (!devlink_wanted(own_dir, dir, sizeof dir)) return;
@@ -1665,6 +1667,8 @@ static void dev_start(int from_combo) {
 	{ DeviceInfo d2; d2 = dev; device_poll_power(&d2);
 	  logf_("dev: power after PSPLink: battery %d%%, ac %d, charging %d, usb %03X", d2.battery_percent, d2.ac_power,
 	        d2.battery_charging, usb_state_raw()); }
+	pspurp_remote_set_game("launcher", "launcher");
+	pspurp_remote_set_log(owner_log_line);
 	pspurp_remote_start(0);
 	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
 	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
