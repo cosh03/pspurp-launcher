@@ -1,14 +1,30 @@
 #!/usr/bin/env python3
-"""Builds a PPSSPP test memory stick for the launcher (run on moonfall; Pillow + pspdev unpack-pbp).
+"""Builds a PPSSPP test memory stick for the launcher (run on the build host; Pillow + pspdev unpack-pbp).
 
-Usage: mktestcard.py <ms root>   (e.g. ~/psp-easyrpg/ms-pspurp; makes <root>/PSP/GAME/PSPURP + RetroArch)
-Players/games come from ~/psp-easyrpg (see SRC below); a missing player still lists its game so the
+Usage: mktestcard.py <ms root>   (e.g. <workspace>/ms-pspurp; makes <root>/PSP/GAME/PSPURP + RetroArch)
+Players/games come from $PSPURP_WORKSPACE (default: the folder holding this repo; see H below); a missing player still lists its game so the
 "Player missing" error can be tested. Big files are hard links (cp -al), never copies."""
 import json, os, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 from PIL import Image
 
-H = Path.home() / 'psp-easyrpg'
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _local_env():
+    """KEY=value lines of the untracked local.env (same file the shell scripts source)."""
+    env, f = {}, ROOT / 'local.env'
+    if f.exists():
+        for line in f.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith('#') and '=' in line:
+                k, v = line.split('=', 1)
+                env[k.strip()] = os.path.expandvars(v.strip().strip('"\''))
+    return env
+
+
+_ENV = {**_local_env(), **os.environ}
+H = Path(_ENV.get('PSPURP_WORKSPACE') or ROOT.parent).expanduser()
 MS = H / 'ms/PSP/GAME'
 root = Path(sys.argv[1]).expanduser()
 G = root / 'PSP/GAME'

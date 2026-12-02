@@ -37,7 +37,7 @@ PSP_HEAP_SIZE_KB(-2048);
 #endif
 
 /* ---------------------------------------------------------------- colours (pixel theme: theme.h,
- * generated from ~/psp-easyrpg/pspurp-theme/theme.json, shared with the HOME menu and the PC app) */
+ * generated from ../pspurp-theme/theme.json, shared with the HOME menu and the PC app) */
 #define C_TEXT HEX(TH_TEXT, 255)
 #define C_TEXT2 HEX(TH_TEXT2, 255)
 #define C_MUTED HEX(TH_DIM, 255)

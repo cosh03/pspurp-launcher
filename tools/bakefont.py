@@ -3,11 +3,11 @@
 
 Usage: bakefont.py out.h FONT.ttf:SIZE[:NAME[:ascii]] [...]
 
-Pixel theme (see ~/psp-easyrpg/pspurp-theme): every glyph is thresholded to 1-bit (no anti-aliasing), so
+Pixel theme (see ../pspurp-theme): every glyph is thresholded to 1-bit (no anti-aliasing), so
 pixel fonts stay crisp at their design size. ":ascii" bakes only U+0020-U+007E for that face (wordmark).
 The button icons are drawn as 1-bit pixel art with the LAST face's font for the START label.
 Current build (tools/bakefont.sh):
-  T=~/psp-easyrpg/pspurp-theme/fonts
+  T=$PSPURP_THEME/fonts
   bakefont.py src/font_data.h $T/PixelOperator-Bold.ttf:16:L $T/PixelOperator.ttf:16:M $T/PixelOperator.ttf:16:S \
       $T/PixelOperator-Bold.ttf:32:T $T/PressStart2P-Regular.ttf:8:D $T/PressStart2P-Regular.ttf:16:W:ascii \
       $T/PixelOperator8.ttf:8:I

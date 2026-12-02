@@ -1,11 +1,14 @@
 #!/bin/bash
-# play-pspurp.sh <outdir> "<steps>"  (moonfall) PPSSPP on Xvfb $DISP (:104) with the stick behind $EMU_HOME/.config/ppsspp/PSP
+# play-pspurp.sh <outdir> "<steps>"  (build host) PPSSPP on Xvfb $DISP (:104) with the stick behind $EMU_HOME/.config/ppsspp/PSP
 # (default emu-home-pspurp -> ms-pspurp). MODEL=1 = PSP-2000 (64 MB), default 0.
 # steps: wait:S  key:<xdotool key>[:ms]  shot:name   keys: z=Cross x=Circle s=Triangle a=Square
 #        space=Start Return=Select q=L w=R Left/Right/Up/Down
 OUT=$1; STEPS=$2; mkdir -p $OUT
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[ -f "$ROOT/local.env" ] && . "$ROOT/local.env"
+PSPURP_WORKSPACE=${PSPURP_WORKSPACE:-$(cd "$ROOT/.." && pwd)}
 D=${DISP:-:104}
-export HOME=${EMU_HOME:-$HOME/psp-easyrpg/emu-home-pspurp}
+export HOME=${EMU_HOME:-$PSPURP_WORKSPACE/emu-home-pspurp}
 MS=$HOME/.config/ppsspp/PSP
 export SDL_AUDIODRIVER=${SDL_AUDIODRIVER:-dummy}
 sed -i "s/^PSPModel = .*/PSPModel = ${MODEL:-0}/" $MS/SYSTEM/ppsspp.ini

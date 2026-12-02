@@ -126,7 +126,7 @@ Mockups: `docs/mock-home.png` (+`@2x`), `mock-home-placeholder.png`, `mock-detai
 all drawn by `docs/mock.py` with the exact coordinates below. One screen, one row of covers.
 
 ### Pixel theme (since 2026-12-01; supersedes the Noto/grey look in the mockups)
-Palette, fonts and spacing come from `~/psp-easyrpg/pspurp-theme/theme.json` (shared with the HOME menu plugin
+Palette, fonts and spacing come from `../pspurp-theme/theme.json` (shared with the HOME menu plugin
 and the PC app) through the generated `src/theme.h`; never hardcode UI colours in main.c.
 - Colours: background `#12121E` flat, top bar (y 0-46) and footer bar (y 237-271) `#1A1A2B` closed by a 1 px
   edge line (`#9668E2` at 59 %) + 1 px black line; text `#ECECF2`, secondary `#BFBFCB`, muted `#9292A4`;
@@ -329,5 +329,5 @@ right; launcher.log lines also go to stdout (pspsh). The menu plugin loads PSPLi
 players. Remote input: src/pspurp_remote.c (shared with the players and the plugin) reads
 `host0:/pspurp-input` every 50 ms in its own thread (no dev.txt: no thread, no I/O):
 `<seq> press <buttons hex> <lx|-1> <ly|-1> <ms>` is ORed into the pad, `<seq> launch <id>` makes the launcher
-select that game and start it through try_start(). Laptop tools: ~/psp-easyrpg/psplink-host (README).
+select that game and start it through try_start(). Laptop tools: `<workspace>/psplink-host` (README).
 tools/devboot = `pspurp_boot.prx` (kernel module: `ldstart` it from PSPLink to chain-load the launcher).
