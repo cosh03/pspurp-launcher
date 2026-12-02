@@ -2233,8 +2233,8 @@ static void draw_usb(void) {
 	}
 	int warn = usb_warn_t && now_ms - usb_warn_t < 4000;
 	const char *l2 = warn ? "The PC still has it. Press Circle again to leave anyway."
-	               : usb_remote ? "Eject it in PSPURP on the PC to come back here."
-	                            : "When it's done, eject the PSP on the PC. Your games show up here.";
+	               : usb_remote ? "When you are done, click Eject in PSPURP on your PC."
+	                            : "When you are done, eject the PSP on your PC.";
 	char fit[200];
 	gfx_text(FACE_S, 240, baseline_top(FACE_S, iy + 104), text_fit(FACE_S, l2, pw - 24, fit, sizeof fit),
 	         warn ? C_WARN : C_MUTED, ALIGN_CENTER);
