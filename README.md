@@ -37,14 +37,14 @@ launcher plus one player per engine. Website: **https://pspurp.quire-studio.com*
 | Desktop app (Windows/Linux) | [cosh03/pspurp](https://github.com/cosh03/pspurp) |
 | PSP cover launcher | [cosh03/pspurp-launcher](https://github.com/cosh03/pspurp-launcher) |
 | HOME-menu plugin (PRO/ARK) | [cosh03/pspurp-menu](https://github.com/cosh03/pspurp-menu) |
-| RPG Maker 2000/2003 (EasyRPG Player fork) | [cosh03/Player, branch psp-pspurp](https://github.com/cosh03/Player/tree/psp-pspurp) |
-| PICO-8 (FAKE-08 fork) | [cosh03/fake-08, branch psp](https://github.com/cosh03/fake-08/tree/psp) |
+| RPG Maker 2000/2003 (EasyRPG Player fork) | [cosh03/pspurp-easyrpg, branch psp-pspurp](https://github.com/cosh03/pspurp-easyrpg/tree/psp-pspurp) |
+| PICO-8 (FAKE-08 fork) | [cosh03/pspurp-pico8, branch psp](https://github.com/cosh03/pspurp-pico8/tree/psp) |
 | TIC-80 | [cosh03/pspurp-tic80](https://github.com/cosh03/pspurp-tic80) |
 | LÖVE (love2d) | [cosh03/pspurp-love](https://github.com/cosh03/pspurp-love) |
 | Bitsy | [cosh03/pspurp-bitsy](https://github.com/cosh03/pspurp-bitsy) |
 | Adventure Game Studio (AGS fork) | [cosh03/pspurp-ags, branch psp](https://github.com/cosh03/pspurp-ags/tree/psp) |
 | GBA/GB/GBC/NES via RetroArch | [cosh03/pspurp-retro](https://github.com/cosh03/pspurp-retro) |
-| PSPLink fork (USB debugging) | [cosh03/psplinkusb, branch pspurp](https://github.com/cosh03/psplinkusb/tree/pspurp) |
+| PSPLink fork (USB debugging) | [cosh03/pspurp-psplink, branch pspurp](https://github.com/cosh03/pspurp-psplink/tree/pspurp) |
 | Community backend | [cosh03/pspurp-community](https://github.com/cosh03/pspurp-community) |
 
 Most people never build this repo themselves: the [PSPURP app](https://github.com/cosh03/pspurp/releases) ships a
@@ -126,7 +126,7 @@ Other tools:
   variables). Note that PPSSPP takes the memory size from the first EBOOT it boots and cannot test RetroArch
   content loading.
 - **Real hardware with PSPLink:** put `dev.txt` in `PSP/GAME/PSPURP/` and the launcher loads
-  [PSPLink](https://github.com/cosh03/psplinkusb/tree/pspurp) itself; `launcher.log` records boot, library
+  [PSPLink](https://github.com/cosh03/pspurp-psplink/tree/pspurp) itself; `launcher.log` records boot, library
   status, every launch with its argv, and errors.
 
 ## Based on / credits
