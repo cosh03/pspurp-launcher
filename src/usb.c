@@ -194,9 +194,9 @@ int usb_dev_sleep(void) {
 }
 int usb_dev_down(void) { return dev_down; }
 void usb_dev_wake(char *out, int len) {
-	if (!dev_down) { snprintf(out, len, "not stopped"); return; }
-	int n = snprintf(out, len, "stopped %X %X %X / ", (unsigned)dev_codes[0], (unsigned)dev_codes[1], (unsigned)dev_codes[2]);
-	if (sceUsbGetState() & USB_ST_ACTIVATED) snprintf(out + n, len - n, "already back (menu plugin)");
+	int n = dev_down ? snprintf(out, len, "stopped %X %X %X / ", (unsigned)dev_codes[0], (unsigned)dev_codes[1], (unsigned)dev_codes[2])
+	                 : snprintf(out, len, "not stopped by the launcher / ");
+	if (sceUsbGetState() & USB_ST_ACTIVATED) snprintf(out + n, len - n, "already active");
 	else {
 		int a = sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
 		int b = sceUsbStart(HOSTFS_DRIVER, 0, 0);

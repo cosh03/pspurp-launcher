@@ -157,33 +157,74 @@ static unsigned settle_t0;
 
 static char ms_free[80];
 
-/* launcher.log next to the EBOOT: one line per boot / launch / return / error / exit.
- * Lines are collected in log_buf and appended in one open + write + close: at once for launches, errors and
- * exits (log_flush), otherwise from the main loop once the oldest waiting line is 1 s old (log_tick). Nothing
- * is written while the PC owns the Memory Stick (usb_mode) or around a sleep (pw_hold): the lines wait.
+/* launcher.log next to the EBOOT: one line per boot / launch / return / error / exit, plus the sleep / wake trace.
+ * Every line goes into a RAM ring (log_ring, 16 KB). Two small threads drain it, so the main thread never blocks
+ * on a file or on USB:
+ *  - "pspurp log" appends the new lines to launcher.log in one open + write + close once the oldest is 1 s old
+ *    (log_flush does the same at once, for launches, errors and exits). Never while the PC owns the Memory Stick
+ *    (usb_mode / log_block) nor from a suspend until 1 s after the wake has completed (pw_asleep / pw_woke_t):
+ *    the lines wait in the ring. If the main thread hangs, this thread still writes what came before.
+ *  - "pspurp tty" (developer mode) prints them to PSPLink's console (pspsh) while the USB link has been up
+ *    1.5 s and no sleep is under way. A tty write that blocks on a dead link stalls only that thread.
+ * The same thread pair watches the main loop (main_beat / main_at) and logs where it stalls.
  * At boot a log over 64 KB becomes launcher.old.log (one older generation kept, nothing lost at once). */
 static char log_path[300];
 static int usb_mode;
-static volatile int pw_hold;   /* sleep: no ms0: / host0: I/O until the wake has settled (see power_cb) */
-static char log_buf[4096];
-static int log_len, log_dropped;
-static unsigned log_t0;        /* ms when the oldest waiting line came */
-static void log_flush(void) {
-	if (!log_len || usb_mode || pw_hold || !log_path[0]) return;
-	SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
-	if (fd < 0) return;   /* kept: the next flush tries again */
-	if (log_dropped) {
-		char m[48];
-		int n = snprintf(m, sizeof m, "(%d log lines dropped: buffer full)\n", log_dropped);
-		sceIoWrite(fd, m, n);
-		log_dropped = 0;
-	}
-	sceIoWrite(fd, log_buf, log_len);
-	sceIoClose(fd);
-	log_len = 0;
+static volatile int log_block;   /* 1 from just before the stick goes to the PC until it is back */
+static volatile int pw_hold;     /* sleep: no ms0: / host0: work in the main loop until the wake has settled */
+static volatile int pw_asleep;   /* from the suspend / power switch callback until resume complete */
+static volatile unsigned pw_woke_t;   /* ms of the last resume complete (0: none pending) */
+#define LOG_RING 16384
+static char log_ring[LOG_RING];
+static volatile unsigned log_head, log_file_pos, log_tty_pos;   /* byte counters (mod LOG_RING) */
+static volatile unsigned log_lost;
+static volatile unsigned log_oldest_t;   /* ms when the oldest line not yet in the file came */
+static SceUID log_mtx = -1, log_wr = -1;
+static unsigned ms_now(void);
+static void log_lock(void) { if (log_mtx >= 0) sceKernelWaitSema(log_mtx, 1, NULL); }
+static void log_unlock(void) { if (log_mtx >= 0) sceKernelSignalSema(log_mtx, 1); }
+static int log_file_ok(void) {
+	if (usb_mode || log_block || pw_asleep || !log_path[0]) return 0;
+	return !pw_woke_t || ms_now() - pw_woke_t >= 1000;
 }
-static void log_tick(void) {
-	if (log_len && ((unsigned)(sceKernelGetSystemTimeWide() / 1000) - log_t0 >= 1000 || log_len > 3072)) log_flush();
+/* append what launcher.log lacks; wait_ms: how long to wait for another writer (the log thread) */
+static void log_flush_wait(unsigned wait_ms) {
+	static char out[LOG_RING];
+	if (log_file_pos == log_head || !log_file_ok()) return;
+	if (log_wr >= 0) { SceUInt to = wait_ms * 1000; if (sceKernelWaitSema(log_wr, 1, &to) < 0) return; }
+	log_lock();
+	unsigned from = log_file_pos, to = log_head, n = to - from, lost = log_lost;
+	for (unsigned i = 0; i < n; i++) out[i] = log_ring[(from + i) % LOG_RING];
+	log_lost = 0;
+	log_unlock();
+	if (n) {
+		SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
+		if (fd >= 0) {
+			if (lost) {
+				char m[64];
+				int k = snprintf(m, sizeof m, "(%u log bytes dropped: ring full)\n", lost);
+				sceIoWrite(fd, m, k);
+			}
+			sceIoWrite(fd, out, n);
+			sceIoClose(fd);
+			log_file_pos = to;
+		} else log_lost += lost;   /* kept: the next flush tries again */
+	}
+	if (log_wr >= 0) sceKernelSignalSema(log_wr, 1);
+}
+static void log_flush(void) { log_flush_wait(500); }
+static void log_put(const char *line, int n) {
+	log_lock();
+	if (log_head - log_file_pos + n > LOG_RING) {   /* full: the oldest unwritten lines go */
+		unsigned drop = log_head - log_file_pos + n - LOG_RING;
+		log_file_pos += drop;
+		log_lost += drop;
+	}
+	if (log_file_pos == log_head) log_oldest_t = ms_now();
+	for (int i = 0; i < n; i++) log_ring[(log_head + i) % LOG_RING] = line[i];
+	log_head += n;
+	if (log_head - log_tty_pos > LOG_RING) log_tty_pos = log_head - LOG_RING;
+	log_unlock();
 }
 static void logf_(const char *fmt, ...) {
 	char line[512];
@@ -198,13 +239,7 @@ static void logf_(const char *fmt, ...) {
 	n += m < 0 ? 0 : m >= (int)sizeof line - n - 1 ? (int)sizeof line - n - 2 : m;
 	line[n++] = '\n';
 	line[n] = 0;
-	/* developer mode: the same line live in pspsh (PSPLink's tty goes over USB: only while the link is up) */
-	if (devlink_loaded() && !usb_mode && !pw_hold && (sceUsbGetState() & USB_ST_HOST)) printf("[launcher] %s", line);
-	if (log_len + n > (int)sizeof log_buf) log_flush();
-	if (log_len + n > (int)sizeof log_buf) { log_dropped++; return; }
-	if (!log_len) log_t0 = (unsigned)(sceKernelGetSystemTimeWide() / 1000);
-	memcpy(log_buf + log_len, line, n);
-	log_len += n;
+	log_put(line, n);
 }
 static void log_rotate(void) {
 	SceIoStat s;
@@ -259,33 +294,173 @@ static int exit_callback(int a, int b, void *c) {
 	return 0;
 }
 /* ---------------------------------------------------------------- sleep / wake
- * The callback only sets flags and (developer mode) stops PSPLink's USB link; it does no Memory Stick or host0:
- * I/O. From the suspend until the wake has settled (pw_hold): no log writes (lines wait in log_buf), no cover
- * or saves lookups, the remote-input poller paused, no printf to pspsh. After the wake the main loop redraws
- * (display re-latched), restarts PSPLink's link after 1.2 s and lets host0: be touched 1.5 s after that
- * (the poller also waits for 1.5 s of live link itself). Without developer mode: ms0: again after 1 s. */
-static volatile int pw_suspend, pw_flags;
-static volatile unsigned pw_resume_t, pw_switch_t;
+ * power_cb runs on the "pspurp callbacks" thread (asleep in sceKernelSleepThreadCB). It only records the flags
+ * and sets state; it does no Memory Stick, host0: or tty I/O. From the power switch / suspend until the wake
+ * has settled (pw_hold): no cover or saves lookups, no input, the remote-input poller paused; launcher.log and
+ * the PSPLink console wait in the ring (see logf_).
+ * Developer mode, PSPLink's USB link (it must be down before the suspend: a live usbhostfs session can block
+ * the resume). One owner restarts it: the menu plugin when it is loaded in the launcher (it stops the link in
+ * its own power callback and starts it 1.2 s after the wake), else the launcher. While PSPLink is loaded the
+ * launcher holds scePowerLock: on the power switch the trace thread waits up to 0.6 s for the link to go down
+ * (then the plugin owns it this time), else stops it itself (then the launcher owns it), and only then unlocks
+ * so the suspend goes on. Relocked when the wake settles. Without the lock the launcher stops it at once.
+ * The trace thread also tells a sleep from the clocks (RTC jumped, system timer did not) in case no callback
+ * came at all, and logs where the main loop stalls. */
+static volatile int pw_flags, pw_suspending;
+static volatile unsigned pw_resume_t, pw_switch_t, pw_cb_resume_t;
+static volatile int pw_unlock_req, dev_lock;
+static int pw_cb_code = -1, pw_cb_uid = -1;
+/* who stopped PSPLink's link at the last suspend, so who starts it again: 1 the menu plugin (the link went down
+ * while the launcher waited), 0 the launcher. A user-mode EBOOT can't look the kernel plugin up by name. */
+static volatile int menu_plugin;
+#define PW_EV 16
+static volatile unsigned pw_ev_flags[PW_EV], pw_ev_t[PW_EV], pw_ev_n;
+static volatile unsigned main_beat;
+static const char *volatile main_at = "start";
+
 static int power_cb(int unknown, int flags, void *arg) {
+	unsigned i = pw_ev_n;
+	pw_ev_flags[i % PW_EV] = (unsigned)flags;
+	pw_ev_t[i % PW_EV] = ms_now();
+	pw_ev_n = i + 1;
 	pw_flags = flags;
 	if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY | PSP_POWER_CB_POWER_SWITCH)) {
-		pw_hold = 1;
-		pspurp_remote_pause(1);
-		if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) pw_suspend = 1;
-		else if (!pw_switch_t) pw_switch_t = ms_now() | 1;
-		if (devlink_loaded()) usb_dev_sleep();
+		if (flags & (PSP_POWER_CB_SUSPENDING | PSP_POWER_CB_STANDBY)) pw_suspending = 1;
+		if (!pw_asleep) {
+			pw_asleep = 1;
+			pw_hold = 1;
+			pw_woke_t = 0;
+			pw_switch_t = ms_now() | 1;
+			pspurp_remote_pause(1);
+			if (devlink_loaded()) {
+				if (dev_lock) pw_unlock_req = 1;   /* trace thread: link down (plugin or launcher), then unlock */
+				else { menu_plugin = 0; usb_dev_sleep(); }   /* no lock: the suspend won't wait, down at once */
+			}
+		}
 	}
-	if (flags & PSP_POWER_CB_RESUME_COMPLETE) { pw_suspend = 0; pw_resume_t = ms_now() | 1; }
+	if (flags & PSP_POWER_CB_RESUME_COMPLETE) {
+		pw_suspending = 0;
+		pw_asleep = 0;
+		pw_woke_t = pw_resume_t = pw_cb_resume_t = ms_now() | 1;
+	}
 	return 0;
 }
 static int callback_thread(SceSize args, void *argp) {
 	int cbid = sceKernelCreateCallback("pspurp exit", exit_callback, NULL);
 	sceKernelRegisterExitCallback(cbid);
-	int pcb = sceKernelCreateCallback("pspurp power", power_cb, NULL);
-	if (pcb >= 0 && scePowerRegisterCallback(-1, pcb) < 0)
-		for (int slot = 15; slot >= 0 && scePowerRegisterCallback(slot, pcb) < 0; slot--) {}
+	pw_cb_uid = sceKernelCreateCallback("pspurp power", power_cb, NULL);
+	/* slot -1 ("any free") returned 0x80000004 in a game on 6.60 PRO (menu plugin): then slots 15..0 */
+	int r = pw_cb_uid >= 0 ? scePowerRegisterCallback(-1, pw_cb_uid) : pw_cb_uid;
+	for (int slot = 15; pw_cb_uid >= 0 && r < 0 && slot >= 0; slot--) r = scePowerRegisterCallback(slot, pw_cb_uid);
+	pw_cb_code = r;
 	sceKernelSleepThreadCB();
 	return 0;
+}
+static void dev_relock(void) {
+	if (dev_lock || !devlink_loaded() || pw_cb_code < 0) return;   /* no callback: never block the switch */
+	if (scePowerLock(0) >= 0) dev_lock = 1;
+}
+
+/* the console (pspsh) copy of the log: developer mode, link up 1.5 s, no sleep under way */
+static int tty_thread(SceSize args, void *argp) {
+	static char out[LOG_RING + LOG_RING / 4];
+	unsigned up_t = 0;
+	for (;;) {
+		sceKernelDelayThread(100000);
+		int up = devlink_loaded() && !usb_mode && !log_block && !pw_asleep && !usb_dev_down() &&
+		         (sceUsbGetState() & (USB_ST_ACTIVATED | USB_ST_HOST)) == (USB_ST_ACTIVATED | USB_ST_HOST);
+		if (!up) { up_t = 0; continue; }
+		if (!up_t) up_t = ms_now() | 1;
+		if (ms_now() - up_t < 1500 || (pw_woke_t && ms_now() - pw_woke_t < 2500)) continue;
+		if (log_tty_pos == log_head) continue;
+		log_lock();
+		unsigned from = log_tty_pos, to = log_head;
+		int n = 0, bol = 1;
+		for (unsigned p = from; p != to && n < (int)sizeof out - 16; p++) {
+			if (bol) { memcpy(out + n, "[launcher] ", 11); n += 11; bol = 0; }
+			char c = log_ring[p % LOG_RING];
+			out[n++] = c;
+			if (c == '\n') bol = 1;
+		}
+		log_tty_pos = to;
+		log_unlock();
+		sceIoWrite(1, out, n);
+	}
+	return 0;
+}
+
+/* power events into the log, the lock release on the switch, sleep seen by the clocks, main-loop stalls,
+ * and launcher.log writes */
+static int trace_thread(SceSize args, void *argp) {
+	unsigned ev_seen = 0, beat = main_beat, beat_t = ms_now(), stall_logged = 0, clock_t = 0, gap_t = 0, gap_win = 0;
+	long long gap_len = 0;
+	u64 rtc0 = 0;
+	unsigned sys0 = ms_now();
+	sceRtcGetCurrentTick(&rtc0);
+	for (;;) {
+		sceKernelDelayThread(50000);
+		unsigned t = ms_now();
+		while (ev_seen != pw_ev_n) {
+			if (pw_ev_n - ev_seen > PW_EV) ev_seen = pw_ev_n - PW_EV;
+			unsigned f = pw_ev_flags[ev_seen % PW_EV];
+			logf_("power: callback flags %08X%s%s%s%s", f, f & PSP_POWER_CB_POWER_SWITCH ? " switch" : "",
+			      f & PSP_POWER_CB_SUSPENDING ? " suspending" : "", f & PSP_POWER_CB_RESUMING ? " resuming" : "",
+			      f & PSP_POWER_CB_RESUME_COMPLETE ? " resume-complete" : "");
+			ev_seen++;
+		}
+		if (pw_unlock_req) {
+			unsigned t0 = ms_now();
+			while ((sceUsbGetState() & USB_ST_ACTIVATED) && ms_now() - t0 < 600) sceKernelDelayThread(20000);
+			int still = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
+			menu_plugin = !still;
+			if (still) usb_dev_sleep();
+			logf_("power: PSPLink link %s after %u ms (state %03X)%s", still ? "still up: stopped by the launcher" : "down (menu plugin)",
+			      ms_now() - t0, sceUsbGetState(), dev_lock ? ", power lock released" : "");
+			pw_unlock_req = 0;
+			if (dev_lock) { scePowerUnlock(0); dev_lock = 0; }
+		}
+		/* a sleep the callback missed: the RTC moved on, the system timer did not. Settled 3 s later: a resume
+		 * callback since the window began = fine, none = the wake path is started from here. */
+		if (t - clock_t >= 500) {
+			u64 rtc = 0;
+			sceRtcGetCurrentTick(&rtc);
+			long long gap_ms = ((long long)(rtc - rtc0) - (long long)(t - sys0) * 1000) / 1000;
+			if (rtc0 && gap_ms > 2500 && !gap_t) { gap_t = t | 1; gap_win = sys0; gap_len = gap_ms; }
+			rtc0 = rtc;
+			sys0 = t;
+			clock_t = t;
+		}
+		if (gap_t && pw_cb_resume_t && (int)(pw_cb_resume_t - gap_win) >= 0) {
+			logf_("power: clock gap %lld ms (slept), resume callback came", gap_len);
+			gap_t = 0;
+		} else if (gap_t && t - gap_t >= 3000) {
+			logf_("power: clock gap %lld ms (slept) but no resume callback: waking by the clock", gap_len);
+			pw_suspending = 0;
+			pw_asleep = 0;
+			pw_woke_t = pw_resume_t = ms_now() | 1;
+			gap_t = 0;
+		}
+		/* main loop watchdog */
+		if (main_beat != beat) { beat = main_beat; beat_t = t; stall_logged = 0; }
+		else if (!usb_mode && beat) {   /* beat 0: still booting */
+			unsigned d = t - beat_t;
+			if ((d >= 2000 && stall_logged < 1) || (d >= 10000 && stall_logged < 2) || (d >= 30000 && stall_logged < 3)) {
+				stall_logged++;
+				logf_("stall: main loop at %s for %u ms (hold %d, asleep %d, %u ms since wake, usb %03X)", main_at, d,
+				      pw_hold, pw_asleep, pw_woke_t ? t - pw_woke_t : 0, sceUsbGetState());
+			}
+		}
+		if (log_file_pos != log_head && t - log_oldest_t >= 1000) log_flush_wait(100);
+	}
+	return 0;
+}
+static void trace_start(void) {
+	log_mtx = sceKernelCreateSema("pspurp logmtx", 0, 1, 1, NULL);
+	log_wr = sceKernelCreateSema("pspurp logwr", 0, 1, 1, NULL);
+	SceUID th = sceKernelCreateThread("pspurp trace", trace_thread, 0x14, 0x4000, PSP_THREAD_ATTR_USER, NULL);
+	if (th >= 0) sceKernelStartThread(th, 0, NULL);
+	th = sceKernelCreateThread("pspurp tty", tty_thread, 0x30, 0x2000, PSP_THREAD_ATTR_USER, NULL);
+	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 }
 
 /* ---------------------------------------------------------------- library view */
@@ -1544,7 +1719,8 @@ static void usb_enter(const char *why) {
 	covers_shutdown();   /* the cover loader reads ms0: */
 	saves_quiesce();     /* so does the saves lookup thread */
 	if (usb_session_write() < 0) logf_("usb: could not write %s", USB_SESSION);
-	log_flush();   /* the stick goes to the PC next: the lines from here wait in log_buf */
+	log_flush();   /* the stick goes to the PC next: the lines from here wait in the ring */
+	log_block = 1;
 	int r = usb_connect();
 	if (r >= 0) {
 		/* no sleep while the PC owns the stick: power switch and auto sleep (ticked in the loop) */
@@ -1603,6 +1779,7 @@ static void usb_leave(const char *why) {
 		}
 	}
 	usb_mode = 0;
+	log_block = 0;
 	log_flush();   /* the lines kept while connected */
 	if (usb_apply_pending()) {
 		/* the PC updated the launcher: start the new one (state is saved; it comes back on the same game) */
@@ -1711,6 +1888,8 @@ static void dev_start(int from_combo) {
 	pspurp_remote_set_log(owner_log_line);
 	pspurp_remote_start(0);
 	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
+	dev_relock();
+	logf_("dev: sleep: power callback %08X, power lock %s", (unsigned)pw_cb_code, dev_lock ? "held" : "not held");
 	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
 }
 
@@ -1968,39 +2147,53 @@ static int power_frame(void) {
 		pw_wake_t = pw_resume_t;
 		pw_resume_t = pw_switch_t = 0;
 		pw_link_t = 0;
+		pw_hold = 1;
+		pspurp_remote_pause(1);
+		main_at = "wake: gfx_resume";
 		gfx_resume();
 		covers_retry_failed();
 		save_checked_for = -1;
-		logf_("power: wake (flags %08X)%s", (unsigned)pw_flags, devlink_loaded() ? ", PSPLink link back in 1.3 s" : "");
+		logf_("power: wake, main loop running (flags %08X)%s", (unsigned)pw_flags,
+		      !devlink_loaded() ? "" : menu_plugin == 1 ? ", the menu plugin restarts the PSPLink link" : ", the launcher restarts the PSPLink link");
 	}
 	if (pw_wake_t) {
 		unsigned dt = now_ms - pw_wake_t;
 		int done = 0;
 		if (devlink_loaded()) {
-			/* 1.3 s: the menu plugin restarts the link at 1.2 s when it runs in the launcher; then this only logs */
-			if (dt >= 1300 && !pw_link_t) {
+			int act = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
+			/* the launcher's link: back at 1.2 s (a stale one, if the suspend came before the stop, first goes down);
+			 * the plugin's: it restarts it at 1.2 s; the launcher only steps in when it is still down at 3 s */
+			int mine = menu_plugin != 1 ? dt >= 1200 : dt >= 3000 && !act;
+			if (!pw_link_t && mine) {
 				char b[96];
-				if (!usb_dev_down()) usb_dev_sleep();   /* the suspend callback came too late: stop the stale link */
+				main_at = "wake: PSPLink link restart";
+				if (!usb_dev_down() && act) usb_dev_sleep();
 				usb_dev_wake(b, sizeof b);
-				logf_("power: PSPLink link %s", b);
+				logf_("power: PSPLink link %s (by the launcher)", b);
+				pw_link_t = now_ms | 1;
+			} else if (!pw_link_t && menu_plugin == 1 && act && dt >= 1200) {
+				logf_("power: PSPLink link back (menu plugin), state %03X", sceUsbGetState());
 				pw_link_t = now_ms | 1;
 			}
-			done = pw_link_t && now_ms - pw_link_t >= 1500;
+			done = (pw_link_t && now_ms - pw_link_t >= 1500) || dt >= 8000;
 		} else done = dt >= 1000;
 		if (done) {
 			pw_wake_t = pw_link_t = 0;
 			pw_hold = 0;
 			pspurp_remote_pause(0);
-			logf_("power: wake settled");
+			dev_relock();
+			logf_("power: wake settled (usb %03X%s)", sceUsbGetState(), dev_lock ? ", power lock held" : "");
 		}
 	}
 	/* the power switch moved but no suspend followed (10 s): everything back */
-	if (pw_switch_t && !pw_suspend && !pw_wake_t && now_ms - pw_switch_t >= 10000) {
+	if (pw_switch_t && !pw_suspending && !pw_wake_t && now_ms - pw_switch_t >= 10000) {
 		char b[96] = "";
 		pw_switch_t = 0;
-		if (usb_dev_down()) usb_dev_wake(b, sizeof b);
+		if (devlink_loaded() && !(sceUsbGetState() & USB_ST_ACTIVATED)) usb_dev_wake(b, sizeof b);
+		pw_asleep = 0;
 		pw_hold = 0;
 		pspurp_remote_pause(0);
+		dev_relock();
 		logf_("power: switch without a sleep%s%s", b[0] ? ", PSPLink link " : "", b);
 	}
 	return pw_hold;
@@ -2010,6 +2203,7 @@ static int power_frame(void) {
 int main(int argc, char *argv[]) {
 	scePowerSetClockFrequency(333, 333, 166);
 	pspSdkDisableFPUExceptions();
+	trace_start();
 	SceUID th = sceKernelCreateThread("pspurp callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 
@@ -2064,6 +2258,8 @@ int main(int argc, char *argv[]) {
 	unsigned boot_frames = 0;
 
 	while (!exit_requested) {
+		main_beat++;
+		main_at = "loop";
 		now_ms = ms_now();
 		Input in;
 		/* connected (USB storage, or PSPLink in developer mode): no auto sleep */
@@ -2079,8 +2275,11 @@ int main(int argc, char *argv[]) {
 			read_input(&in);   /* the Circle that disconnected is not a new press on the home screen */
 			continue;
 		}
+		main_at = "power_frame";
 		int held = power_frame();   /* around a sleep: drawn, but no input, launches or Memory Stick reads */
+		main_at = "covers_frame";
 		covers_frame();
+		main_at = "input";
 		read_input(&in);
 		if (!held) handle_input(&in);
 		if (!panel && !starting && !held) dev_combo(in.held);
@@ -2125,7 +2324,9 @@ int main(int argc, char *argv[]) {
 			if (gi < lib.count) lib.games[gi].save_state = sv_done_state;
 		}
 
+		main_at = "gfx_begin";
 		gfx_begin(HEX(BG_BOTTOM, 255));
+		main_at = "draw";
 		hud_left = 200; hud_right = 464;   /* draw_home narrows this around the filter pill and counter */
 		if (lib_status == LIB_MISSING || lib_status == LIB_BAD || lib_status == LIB_NOMEM)
 			draw_message("Library not found", "Sync this Memory Stick with PSPURP on your computer");
@@ -2142,7 +2343,9 @@ int main(int argc, char *argv[]) {
 		if (devlink_loaded() && dev_on) draw_dev_badge();
 		unsigned bt = now_ms - boot_t0;
 		if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
+		main_at = "gfx_end";
 		gfx_end();
+		main_at = "after frame";
 		/* developer mode: boot milestones, each line written + closed at once (a power-off keeps them) */
 		if (dev_on && boot_frames < 121 && (++boot_frames == 1 || boot_frames == 30 || boot_frames == 120))
 			logf_("boot: frame %u (%u ms), panel %d", boot_frames, now_ms - boot_t0, panel);
@@ -2166,11 +2369,12 @@ int main(int argc, char *argv[]) {
 			}
 		}
 		if (starting && !held && now_ms - start_t0 >= 260) do_launch();
-		log_tick();
 	}
 	if (usb_mode) usb_disconnect();   /* HOME while connected: the stick goes back before anything is written */
 	if (power_locked) { scePowerUnlock(0); power_locked = 0; }
+	if (dev_lock) { scePowerUnlock(0); dev_lock = 0; }
 	usb_mode = 0;
+	log_block = 0;
 	if (lib.count) state_save(&st, &lib, state_path);
 	logf_("exit (HOME)");
 	log_flush();

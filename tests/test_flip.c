@@ -78,6 +78,30 @@ static void pace_test(void) {
 	puts("pace ok");
 }
 
+/* after a sleep the display's vcount may start again lower: the busy buffers must free at the next vblank */
+static void vcount_reset_test(void) {
+	void *bufs[3] = { vram[0], vram[1], vram[2] };
+	PspurpFlip f;
+	for (int n = 2; n <= 3; n++)
+		for (int trial = 0; trial < 2000; trial++) {
+			vcount = 50000; shown = latched = 0; waits = 0; vblank_chance = 50;
+			pspurp_flip_init(&f, n, bufs, 512, 3);
+			for (int i = 0; i < 10; i++) pspurp_flip_present(&f, pspurp_flip_next_draw(&f));
+			vblank(); vcount = (unsigned)(rand() % 100);   /* the sleep (the latched frame went on screen), then the wake */
+			vblank_chance = 0;
+			int w0 = waits;
+			void *b = pspurp_flip_next_draw(&f);
+			assert(waits - w0 <= 1);
+			assert(b != shown && b != latched);
+			pspurp_flip_present(&f, b);
+			vblank();
+			w0 = waits;
+			b = pspurp_flip_next_draw(&f);
+			assert(waits - w0 <= 1);
+		}
+	puts("vcount reset ok");
+}
+
 int main(void) {
 	setvbuf(stdout, 0, _IONBF, 0);
 	srand(12345);
@@ -87,6 +111,7 @@ int main(void) {
 		run(2, chances[c], 200000);
 	}
 	pace_test();
+	vcount_reset_test();
 	puts("test_flip: all ok");
 	return 0;
 }

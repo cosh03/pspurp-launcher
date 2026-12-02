@@ -26,11 +26,14 @@ int sceDisplayWaitVblankStart(void);
 
 static void flip_update(PspurpFlip *f) {
 	const unsigned v = sceDisplayGetVcount();
-	if (f->pend >= 0 && (int)(v - f->pend_vcount) > 0) {
+	/* "!=" rather than "> 0": the vcount only ever moves forward while the display runs, so any change means a
+	 * vblank came; after a sleep it may restart lower, and "> 0" then kept frames busy for minutes (no buffer
+	 * free: pspurp_flip_next_draw waited, nothing was drawn, the screen stayed black) */
+	if (f->pend >= 0 && v != f->pend_vcount) {
 		f->disp = f->pend; /* a vblank came after the latch: it is on screen now */
 		f->pend = -1;
 	}
-	if (f->limbo >= 0 && (int)(v - f->limbo_vcount) > 0) f->limbo = -1;
+	if (f->limbo >= 0 && v != f->limbo_vcount) f->limbo = -1;
 }
 
 static int flip_busy(const PspurpFlip *f, int i) { return i == f->disp || i == f->pend || i == f->limbo; }
