@@ -27,6 +27,7 @@
 #include "theme.h"
 #include "sfx.h"
 #include "syncsum.h"
+#include "pspurp_controls.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -1334,6 +1335,202 @@ static void draw_howto_panel(float a, float rise) {
 	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
 }
 
+/* ---------------------------------------------------------------- Details › Controls (Square), read-only */
+static int det_ctl, det_scroll;   /* the Controls page of the details panel is open; first list row shown */
+static pspurp_controls det_c;
+static int det_c_own;             /* the game has its own controls.cfg */
+
+#define CL_TOP 62
+#define CL_BOT 220
+#define CL_ROW 14
+#define CL_VIS ((CL_BOT - CL_TOP) / CL_ROW)
+#define CL_X 224
+#define CL_VALX 286
+#define CL_W (424 - CL_X)
+enum { CL_HEAD, CL_KV, CL_MORE, CL_TEXT };
+typedef struct { unsigned char kind; char k[12]; char t[72]; } CtlRow;
+static CtlRow cl_rows[72];
+static int cl_n;
+
+static const char *game_engine(const Game *g) {
+	switch (g->sys) {
+	case SYS_RPGMAKER: return "easyrpg";
+	case SYS_PICO8: return "pico8";
+	case SYS_BITSY: return "bitsy";
+	case SYS_LOVE: return "love";
+	case SYS_TIC80: return "tic80";
+	case SYS_AGS: return "ags";
+	case SYS_GBA: case SYS_GBGBC: case SYS_NES: return "retro";
+	default: return NULL;
+	}
+}
+
+/* word-wraps t into rows that fit w px of FACE_S (continuation rows: CL_MORE for values) */
+static void cl_add(int kind, const char *k, const char *t) {
+	int w = kind == CL_KV ? 424 - CL_VALX : CL_W, len = strlen(t), pos = 0, first = 1;
+	do {
+		if (cl_n >= (int)(sizeof cl_rows / sizeof cl_rows[0])) return;
+		CtlRow *r = &cl_rows[cl_n++];
+		int take = len - pos, sp = -1;
+		char tmp[72];
+		if (take > 71) take = 71;
+		for (;;) {
+			memcpy(tmp, t + pos, take);
+			tmp[take] = 0;
+			if (text_width(FACE_S, tmp) <= w || take <= 1) break;
+			sp = -1;
+			for (int i = take - 1; i > 0; i--) if (t[pos + i] == ' ') { sp = i; break; }
+			take = sp > 0 ? sp : take - 1;
+		}
+		while ((t[pos + take] & 0xC0) == 0x80 && take > 1) take--;   /* never split a UTF-8 character */
+		memcpy(r->t, t + pos, take);
+		r->t[take] = 0;
+		r->kind = (unsigned char)(first ? kind : kind == CL_KV ? CL_MORE : kind);
+		snprintf(r->k, sizeof r->k, "%s", first && k ? k : "");
+		pos += take;
+		while (t[pos] == ' ') pos++;
+		first = 0;
+	} while (pos < len);
+}
+
+static const char *stick_mode_text(const char *m) {
+	if (!strcasecmp(m, "dpad")) return "works as the d-pad";
+	if (!strcasecmp(m, "mouse")) return "moves the mouse cursor";
+	if (!strcasecmp(m, "analog")) return "analog stick (game axes)";
+	if (!strcasecmp(m, "off")) return "not used";
+	return "the player's default";
+}
+
+static void open_controls(const Game *g) {
+	char dir[360], b[160];
+	snprintf(dir, sizeof dir, "%s/games/%s", own_dir, g->id);
+	det_c_own = pspurp_controls_load(&det_c, dir, game_engine(g));
+	logf_("controls %s: %s %s", g->id, det_c_own ? "controls.cfg" : "default", det_c.preset[0] ? det_c.preset : "-");
+	det_ctl = 1;
+	det_scroll = 0;
+	cl_n = 0;
+	const pspurp_controls *c = &det_c;
+	cl_add(CL_HEAD, 0, "BUTTONS");
+	for (int i = 0; i < PCTL_N; i++) {
+		if (c->act[i][0]) pspurp_controls_label(c->act[i], b, sizeof b);
+		else snprintf(b, sizeof b, "(player default)");
+		cl_add(CL_KV, pspurp_ctl_glyphs[i], b);
+	}
+	int any = 0;
+	for (int i = 0; i < PCTL_N; i++) any |= c->mouse_act[i][0] != 0;
+	if (any) {
+		cl_add(CL_HEAD, 0, "MOUSE ON: ALSO");
+		for (int i = 0; i < PCTL_N; i++)
+			if (c->mouse_act[i][0]) {
+				pspurp_controls_label(c->mouse_act[i], b, sizeof b);
+				cl_add(CL_KV, pspurp_ctl_glyphs[i], b);
+			}
+	}
+	cl_add(CL_HEAD, 0, "STICK");
+	cl_add(CL_KV, "Stick", stick_mode_text(c->stick));
+	if (c->mouse[0])
+		cl_add(CL_KV, "Mouse", !strcasecmp(c->mouse, "on") ? "on at start" : !strcasecmp(c->mouse, "off") ? "off at start"
+		                       : "on when the game uses one");
+	cl_add(CL_HEAD, 0, "SYSTEM (FIXED)");
+	for (int i = 0; ; i++) {
+		const char *t = pspurp_controls_system(c->engine[0] ? c->engine : game_engine(g), i);
+		if (!t) break;
+		cl_add(CL_TEXT, 0, t);
+	}
+	sfx_play(SFX_SELECT);
+}
+
+static int controls_max_scroll(void) { return cl_n > CL_VIS ? cl_n - CL_VIS : 0; }
+
+static int ctl_mapped(int i) { return strcasecmp(det_c.act[i], "none") != 0; }
+
+/* 7x7 face-button symbols (bit 6 = left) */
+static void ctl_sym(float x, float y, int which, uint32_t c) {
+	static const unsigned char S[4][7] = {
+		{ 0x08, 0x14, 0x14, 0x22, 0x22, 0x41, 0x7F },   /* triangle */
+		{ 0x1C, 0x22, 0x41, 0x41, 0x41, 0x22, 0x1C },   /* circle */
+		{ 0x41, 0x22, 0x14, 0x08, 0x14, 0x22, 0x41 },   /* cross */
+		{ 0x7F, 0x41, 0x41, 0x41, 0x41, 0x41, 0x7F },   /* square */
+	};
+	for (int r = 0; r < 7; r++)
+		for (int b = 0; b < 7; b++)
+			if (S[which][r] & (0x40 >> b)) gfx_rect(x + b, y + r, 1, 1, c);
+}
+
+/* pixel PSP (left column): shoulders, d-pad, stick, screen with the stick mode, face buttons, Select / Start;
+ * mapped buttons in the game's colour, unmapped ("none") muted */
+static void draw_ctl_map(float x0, float y0, float a, unsigned acc) {
+	uint32_t on = with_alpha(acc, a), off = col_alpha(C_MUTED, a), edge = col_alpha(C_EDGE, a);
+	float w = 152, cx = x0 + w / 2;
+	gfx_rect(x0 + 6, y0, 30, 4, ctl_mapped(PCTL_L) ? on : off);
+	gfx_rect(x0 + w - 36, y0, 30, 4, ctl_mapped(PCTL_R) ? on : off);
+	gfx_rrect(x0, y0 + 5, w, 64, 6, edge);
+	gfx_rrect(x0 + 2, y0 + 7, w - 4, 60, 5, HEX(TH_BAR_BG, (int)(255 * a)));
+	/* screen */
+	gfx_rect(cx - 36, y0 + 12, 72, 42, edge);
+	gfx_rect(cx - 35, y0 + 13, 70, 40, HEX(TH_BG, (int)(255 * a)));
+	gfx_text(FACE_I, cx, baseline_mid(FACE_I, y0 + 26), "STICK", col_alpha(C_MUTED, a), ALIGN_CENTER);
+	gfx_text(FACE_I, cx, baseline_mid(FACE_I, y0 + 38), det_c.stick[0] ? det_c.stick : "default", col_alpha(C_TEXT, a), ALIGN_CENTER);
+	/* d-pad */
+	float dx = x0 + 19, dy = y0 + 26;
+	gfx_rect(dx - 3, dy - 11, 7, 8, ctl_mapped(PCTL_UP) ? on : off);
+	gfx_rect(dx - 3, dy + 4, 7, 8, ctl_mapped(PCTL_DOWN) ? on : off);
+	gfx_rect(dx - 11, dy - 3, 8, 7, ctl_mapped(PCTL_LEFT) ? on : off);
+	gfx_rect(dx + 4, dy - 3, 8, 7, ctl_mapped(PCTL_RIGHT) ? on : off);
+	/* stick nub */
+	gfx_rect(dx - 4, y0 + 48, 9, 9, edge);
+	gfx_rect(dx - 3, y0 + 49, 7, 7, strcasecmp(det_c.stick, "off") ? on : off);
+	/* face buttons */
+	float fx = x0 + w - 23, fy = y0 + 23;
+	ctl_sym(fx, fy - 10, 0, ctl_mapped(PCTL_TRIANGLE) ? on : off);
+	ctl_sym(fx + 10, fy, 1, ctl_mapped(PCTL_CIRCLE) ? on : off);
+	ctl_sym(fx, fy + 10, 2, ctl_mapped(PCTL_CROSS) ? on : off);
+	ctl_sym(fx - 10, fy, 3, ctl_mapped(PCTL_SQUARE) ? on : off);
+	/* select / start */
+	gfx_rect(x0 + w - 36, y0 + 58, 9, 3, ctl_mapped(PCTL_SELECT) ? on : off);
+	gfx_rect(x0 + w - 23, y0 + 58, 9, 3, ctl_mapped(PCTL_START) ? on : off);
+}
+
+static void draw_controls_page(const Game *g, float a, float rise, unsigned acc) {
+	char fit[200];
+	section(56, 50 + rise, "CONTROLS", a);
+	gfx_text(FACE_S, 424, baseline_mid(FACE_S, 50 + rise), det_c_own ? "This game's own" : "Default",
+	         det_c_own ? with_alpha(acc, a) : col_alpha(C_MUTED, a), ALIGN_RIGHT);
+	/* left: title, preset, map */
+	text_sh(FACE_M, 56, baseline_top(FACE_M, 64 + rise), text_fit(FACE_M, g->title, 152, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
+	const char *pn = det_c.name[0] ? det_c.name : det_c.preset[0] ? det_c.preset : "No mapping";
+	gfx_text(FACE_S, 56, baseline_top(FACE_S, 82 + rise), text_fit(FACE_S, pn, 152, fit, sizeof fit), col_alpha(C_TEXT2, a), ALIGN_LEFT);
+	draw_ctl_map(56, 106 + rise, a, acc);
+	if (det_c.mouse[0]) {
+		snprintf(fit, sizeof fit, "Virtual mouse: %s", det_c.mouse);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 184 + rise), fit, col_alpha(C_MUTED, a), ALIGN_LEFT);
+	}
+	/* right: the list (scrolls) */
+	int ms = controls_max_scroll();
+	if (det_scroll > ms) det_scroll = ms;
+	gfx_rect(CL_X - 10, 60 + rise, 1, CL_BOT - 60, HEX(TH_SEL, (int)(255 * a)));
+	for (int i = 0; i < CL_VIS && det_scroll + i < cl_n; i++) {
+		const CtlRow *r = &cl_rows[det_scroll + i];
+		float y = CL_TOP + i * CL_ROW + rise;
+		if (r->kind == CL_HEAD) section(CL_X, y + 7, r->t, a);
+		else if (r->kind == CL_TEXT) gfx_text(FACE_S, CL_X, baseline_mid(FACE_S, y + 7), r->t, col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		else {
+			if (r->kind == CL_KV) gfx_text(FACE_S, CL_X, baseline_mid(FACE_S, y + 7), r->k, col_alpha(C_MUTED, a), ALIGN_LEFT);
+			gfx_text(FACE_S, CL_VALX, baseline_mid(FACE_S, y + 7), r->t, col_alpha(C_TEXT, a), ALIGN_LEFT);
+		}
+	}
+	if (ms > 0) {
+		float th = CL_VIS * CL_ROW, bh = th * CL_VIS / cl_n;
+		if (bh < 8) bh = 8;
+		float by = CL_TOP + rise + (th - bh) * det_scroll / ms;
+		gfx_rect(429, CL_TOP + rise, 2, th, HEX(TH_SEL, (int)(255 * a)));
+		gfx_rect(429, by, 2, bh, with_alpha(acc, a));
+	}
+	hint(ICON_SQUARE, 232, 230 + rise, "Sort", a);
+	hint(ICON_CIRCLE, 316, 230 + rise, "Back", a);
+	if (ms > 0) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), "Up/Down scroll", col_alpha(C_MUTED, a), ALIGN_LEFT);
+}
+
 static void draw_panel(void) {
 	float a = panel_alpha();
 	float rise = 12 * (1 - a);
@@ -1343,7 +1540,10 @@ static void draw_panel(void) {
 	const Game *g = cur_game();
 	unsigned acc = g ? game_rgb(g) : TH_ACCENT;
 	char buf[200], fit[200];
-	if (panel == P_DETAILS) {
+	if (panel == P_DETAILS && det_ctl && g) {
+		card(40, 32, 439, 247, acc, a, rise);
+		draw_controls_page(g, a, rise, acc);
+	} else if (panel == P_DETAILS) {
 		card(40, 32, 439, 247, acc, a, rise);
 		section(56, 50 + rise, "SORT BY", a);
 		section(232, 50 + rise, "DETAILS", a);
@@ -1376,6 +1576,7 @@ static void draw_panel(void) {
 		}
 		hint(ICON_CROSS, 232, 230 + rise, "Apply", a);
 		hint(ICON_CIRCLE, 316, 230 + rise, "Close", a);
+		if (g) hint(ICON_SQUARE, 56, 230 + rise, "Controls", a);
 	} else if (panel == P_SETTINGS) {
 		card(40, 32, 439, 247, acc, a, rise);
 		section(56, 50 + rise, "SETTINGS", a);
@@ -2032,11 +2233,25 @@ static void handle_input(const Input *in) {
 			if (in->pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_CROSS)) open_panel(P_SYSTEM, 0);
 			return;
 		}
+		if (panel == P_DETAILS && det_ctl) {
+			/* Controls page: read-only list; Square / Circle back to sort + details, Triangle closes */
+			int ms = controls_max_scroll();
+			int ns = det_scroll + in->rep_ud;
+			if (in->pressed & PSP_CTRL_LTRIGGER) ns -= CL_VIS;
+			if (in->pressed & PSP_CTRL_RTRIGGER) ns += CL_VIS;
+			if (ns < 0) ns = 0;
+			if (ns > ms) ns = ms;
+			if (ns != det_scroll) { det_scroll = ns; sfx_play(SFX_MOVE); }
+			if (in->pressed & (PSP_CTRL_SQUARE | PSP_CTRL_CIRCLE)) { det_ctl = 0; sfx_play(SFX_BACK); }
+			else if (in->pressed & PSP_CTRL_TRIANGLE) close_panel();
+			return;
+		}
 		int rows = panel == P_DETAILS ? SORT_COUNT : SETTINGS_ROWS;
 		if (in->rep_ud) { panel_row = (panel_row + in->rep_ud + rows) % rows; sfx_play(SFX_MOVE); }
 		if (in->pressed & PSP_CTRL_CIRCLE) close_panel();
 		if (panel == P_DETAILS) {
 			if (in->pressed & PSP_CTRL_TRIANGLE) close_panel();
+			if ((in->pressed & PSP_CTRL_SQUARE) && cur_game()) { open_controls(cur_game()); return; }
 			if (in->pressed & PSP_CTRL_CROSS) {
 				if (panel_row != st.sort) {
 					int keep = nview ? view[sel] : -1;
@@ -2107,7 +2322,7 @@ static void handle_input(const Input *in) {
 	if (panel) return; /* closing */
 	if (in->pressed & PSP_CTRL_START) { read_ms_space(); open_panel(P_SETTINGS, 0); return; }
 	if (lib_status != LIB_OK || !nview) return;
-	if (in->pressed & PSP_CTRL_TRIANGLE) { open_panel(P_DETAILS, st.sort); return; }
+	if (in->pressed & PSP_CTRL_TRIANGLE) { det_ctl = 0; open_panel(P_DETAILS, st.sort); return; }
 	if (in->pressed & PSP_CTRL_LTRIGGER) { change_filter(-1); return; }
 	if (in->pressed & PSP_CTRL_RTRIGGER) { change_filter(1); return; }
 	if (in->pressed & PSP_CTRL_CROSS) { sfx_play(SFX_SELECT); try_start(); return; }
