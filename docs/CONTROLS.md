@@ -92,3 +92,15 @@ Live apply: players create the `PSPURP_CTL` event flag at start (`pspurp_control
 1 once after each signal, when the player reloads `controls.cfg` and re-applies it without restarting the game.
 `-DPCTL_RELOAD_SELFTEST` builds copy `<game>/controls.cfg.next` over `controls.cfg` about 8 s after start and
 signal themselves (PPSSPP tests).
+
+## Stage 4: the launcher's editor
+
+Game details (Triangle) › Square opens the same editor as the HOME menu, for the selected game, without running it.
+The editor model (state, the actions / seen / auto / rmp file parsing, key handling, presets append, `.rmp` text) is
+`src/pspurp_ctl_edit.{c,h}` (canonical here; identical copy in pspurp-menu/src, no libc, no big stack buffers);
+each program draws it in its own style. Host tests: `tests/controls/test_ctl_edit.c` (`make -C tests/controls`).
+
+The launcher reads `presets.cfg`, `actions-<engine>.txt`, `controls-auto.cfg`, `controls-seen.txt` and
+`controls-rmp.txt` when the page opens and writes `controls.cfg` (if anything changed), `presets.cfg` (if a preset
+was saved) and the RetroArch `.rmp` files once each with `pspurp_controls_write_file` when the page closes (Circle,
+Square, Triangle, or any other panel change). No signal: no game runs. launcher.log: "controls: wrote ...".

@@ -28,6 +28,7 @@
 #include "sfx.h"
 #include "syncsum.h"
 #include "pspurp_controls.h"
+#include "pspurp_ctl_edit.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -1335,22 +1336,15 @@ static void draw_howto_panel(float a, float rise) {
 	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
 }
 
-/* ---------------------------------------------------------------- Details › Controls (Square), read-only */
-static int det_ctl, det_scroll;   /* the Controls page of the details panel is open; first list row shown */
-static pspurp_controls det_c;
-static int det_c_own;             /* the game has its own controls.cfg */
-
-#define CL_TOP 62
-#define CL_BOT 220
-#define CL_ROW 14
-#define CL_VIS ((CL_BOT - CL_TOP) / CL_ROW)
-#define CL_X 224
-#define CL_VALX 286
-#define CL_W (424 - CL_X)
-enum { CL_HEAD, CL_KV, CL_MORE, CL_TEXT };
-typedef struct { unsigned char kind; char k[12]; char t[72]; } CtlRow;
-static CtlRow cl_rows[72];
-static int cl_n;
+/* ---------------------------------------------------------------- Details › Controls (Square): the editor
+ * The same editor as the HOME menu's Controls page (model: pspurp_ctl_edit.c, shared with pspurp-menu): a pixel
+ * PSP map (the d-pad picks a button, Cross opens its action list), then Stick mode, Preset, Save as new preset,
+ * Reset to Auto / default, System shortcuts. Changes stay in memory and are written when the page closes. */
+#define CTL_DIR "ms0:/PSP/PSPURP/controls"
+static int det_ctl;               /* the Controls page of the details panel is open */
+static pspurp_controls det_c;     /* the mapping being edited */
+static CtlEdit det_ed;
+static char det_dir[360];         /* ms0:/PSP/GAME/PSPURP/games/<id> */
 
 static const char *game_engine(const Game *g) {
 	switch (g->sys) {
@@ -1365,82 +1359,124 @@ static const char *game_engine(const Game *g) {
 	}
 }
 
-/* word-wraps t into rows that fit w px of FACE_S (continuation rows: CL_MORE for values) */
-static void cl_add(int kind, const char *k, const char *t) {
-	int w = kind == CL_KV ? 424 - CL_VALX : CL_W, len = strlen(t), pos = 0, first = 1;
-	do {
-		if (cl_n >= (int)(sizeof cl_rows / sizeof cl_rows[0])) return;
-		CtlRow *r = &cl_rows[cl_n++];
-		int take = len - pos, sp = -1;
-		char tmp[72];
-		if (take > 71) take = 71;
-		for (;;) {
-			memcpy(tmp, t + pos, take);
-			tmp[take] = 0;
-			if (text_width(FACE_S, tmp) <= w || take <= 1) break;
-			sp = -1;
-			for (int i = take - 1; i > 0; i--) if (t[pos + i] == ' ') { sp = i; break; }
-			take = sp > 0 ? sp : take - 1;
-		}
-		while ((t[pos + take] & 0xC0) == 0x80 && take > 1) take--;   /* never split a UTF-8 character */
-		memcpy(r->t, t + pos, take);
-		r->t[take] = 0;
-		r->kind = (unsigned char)(first ? kind : kind == CL_KV ? CL_MORE : kind);
-		snprintf(r->k, sizeof r->k, "%s", first && k ? k : "");
-		pos += take;
-		while (t[pos] == ' ') pos++;
-		first = 0;
-	} while (pos < len);
-}
-
-static const char *stick_mode_text(const char *m) {
-	if (!strcasecmp(m, "dpad")) return "works as the d-pad";
-	if (!strcasecmp(m, "mouse")) return "moves the mouse cursor";
-	if (!strcasecmp(m, "analog")) return "analog stick (game axes)";
-	if (!strcasecmp(m, "off")) return "not used";
-	return "the player's default";
+static int ctl_read(const char *path, char *buf, int max) {
+	buf[0] = 0;
+	FILE *f = fopen(path, "rb");
+	if (!f) return -1;
+	int n = (int)fread(buf, 1, max - 1, f);
+	fclose(f);
+	if (n < 0) n = 0;
+	buf[n] = 0;
+	return n;
 }
 
 static void open_controls(const Game *g) {
-	char dir[360], b[160];
-	snprintf(dir, sizeof dir, "%s/games/%s", own_dir, g->id);
-	det_c_own = pspurp_controls_load(&det_c, dir, game_engine(g));
-	logf_("controls %s: %s %s", g->id, det_c_own ? "controls.cfg" : "default", det_c.preset[0] ? det_c.preset : "-");
+	char p[420];
+	const char *eng = game_engine(g);
+	snprintf(det_dir, sizeof det_dir, "%s/games/%s", own_dir, g->id);
+	int own = pspurp_controls_load(&det_c, det_dir, eng);
+	CtlEdit *e = &det_ed;
+	memset(e, 0, sizeof *e);
+	snprintf(e->engine, sizeof e->engine, "%s", det_c.engine[0] ? det_c.engine : eng ? eng : "");
+	if (!strcasecmp(e->engine, "rpgmaker")) snprintf(e->engine, sizeof e->engine, "easyrpg");
+	int n = ctl_read(CTL_DIR "/presets.cfg", e->presets, CE_PRESETS_MAX);
+	e->presets_len = n > 0 ? n : 0;
+	e->presets_full = n >= CE_PRESETS_MAX - 1;
+	snprintf(p, sizeof p, CTL_DIR "/actions-%s.txt", e->engine);
+	e->has_actions_file = ctl_read(p, e->actions, CE_ACTIONS_MAX) > 0;
+	snprintf(p, sizeof p, "%s/controls-auto.cfg", det_dir);
+	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_auto(e, e->out);
+	snprintf(p, sizeof p, "%s/controls-seen.txt", det_dir);
+	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_seen(e, e->out);
+	if (!strcasecmp(e->engine, "retro")) {
+		snprintf(p, sizeof p, "%s/controls-rmp.txt", det_dir);
+		if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_rmp(e, e->out);
+	}
+	e->out[0] = 0;
+	ce_init(e, &det_c);
+	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, seen %d, rmp %d", g->id,
+	      own ? "controls.cfg" : "default", det_c.preset[0] ? det_c.preset : "-", e->engine, e->n_act,
+	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->n_seen, e->n_rmp);
 	det_ctl = 1;
-	det_scroll = 0;
-	cl_n = 0;
-	const pspurp_controls *c = &det_c;
-	cl_add(CL_HEAD, 0, "BUTTONS");
-	for (int i = 0; i < PCTL_N; i++) {
-		if (c->act[i][0]) pspurp_controls_label(c->act[i], b, sizeof b);
-		else snprintf(b, sizeof b, "(player default)");
-		cl_add(CL_KV, pspurp_ctl_glyphs[i], b);
-	}
-	int any = 0;
-	for (int i = 0; i < PCTL_N; i++) any |= c->mouse_act[i][0] != 0;
-	if (any) {
-		cl_add(CL_HEAD, 0, "MOUSE ON: ALSO");
-		for (int i = 0; i < PCTL_N; i++)
-			if (c->mouse_act[i][0]) {
-				pspurp_controls_label(c->mouse_act[i], b, sizeof b);
-				cl_add(CL_KV, pspurp_ctl_glyphs[i], b);
-			}
-	}
-	cl_add(CL_HEAD, 0, "STICK");
-	cl_add(CL_KV, "Stick", stick_mode_text(c->stick));
-	if (c->mouse[0])
-		cl_add(CL_KV, "Mouse", !strcasecmp(c->mouse, "on") ? "on at start" : !strcasecmp(c->mouse, "off") ? "off at start"
-		                       : "on when the game uses one");
-	cl_add(CL_HEAD, 0, "SYSTEM (FIXED)");
-	for (int i = 0; ; i++) {
-		const char *t = pspurp_controls_system(c->engine[0] ? c->engine : game_engine(g), i);
-		if (!t) break;
-		cl_add(CL_TEXT, 0, t);
-	}
 	sfx_play(SFX_SELECT);
 }
 
-static int controls_max_scroll(void) { return cl_n > CL_VIS ? cl_n - CL_VIS : 0; }
+/* closes the page: one write per changed file (presets.cfg, controls.cfg, RetroArch .rmp files) */
+static void ctl_leave(void) {
+	if (!det_ctl) return;
+	det_ctl = 0;
+	CtlEdit *e = &det_ed;
+	char p[420];
+	if (e->saved_preset) {
+		sceIoMkdir("ms0:/PSP/PSPURP", 0777);
+		sceIoMkdir(CTL_DIR, 0777);
+		int r = pspurp_controls_write_file(CTL_DIR "/presets.cfg", e->presets, e->presets_len);
+		logf_("controls: wrote %s/presets.cfg: %d (%d bytes)", CTL_DIR, r, e->presets_len);
+	}
+	if (e->edits) {
+		int n = pspurp_controls_format(&det_c, 0, e->out, CE_OUT_MAX);
+		snprintf(p, sizeof p, "%s/controls.cfg", det_dir);
+		int r = n < 0 ? -1 : pspurp_controls_write_file(p, e->out, n);
+		logf_("controls: wrote %s: %d (%d bytes)", p, r, n);
+		if (!strcasecmp(e->engine, "retro") && e->n_rmp) {
+			n = ce_rmp_text(&det_c, e->out, CE_OUT_MAX);
+			for (int i = 0; i < e->n_rmp; i++) {
+				snprintf(p, sizeof p, "ms0:/%s", e->rmp[i]);
+				r = pspurp_controls_write_file(p, e->out, n);
+				logf_("controls: wrote %s: %d (%d bytes)", p, r, n);
+			}
+		}
+	}
+	e->saved_preset = e->edits = 0;
+}
+
+/* one key press for the editor (repeats for the d-pad), with the launcher's sounds */
+static void ctl_input(unsigned pressed, int rep_ud, int rep_lr) {
+	CtlEdit *e = &det_ed;
+	unsigned k = pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER);
+	if (rep_ud) k |= rep_ud < 0 ? PSP_CTRL_UP : PSP_CTRL_DOWN;
+	else if (rep_lr) k |= rep_lr < 0 ? PSP_CTRL_LEFT : PSP_CTRL_RIGHT;
+	if (!k) return;
+	int cur = e->cur, list = e->list, sel = e->list_sel, edits = e->edits, pl = e->pl_sel, saved = e->presets_len;
+	int r = ce_key(e, k);
+	if (r == CE_BACK) { ctl_leave(); sfx_play(SFX_BACK); return; }
+	if (strstr(e->msg, "too big")) sfx_play(SFX_ERROR);
+	else if (e->presets_len != saved || (k & PSP_CTRL_CROSS && edits != e->edits)) sfx_play(SFX_SELECT);
+	else if (edits != e->edits || pl != e->pl_sel) sfx_play(SFX_TOGGLE);
+	else if (list && !e->list) sfx_play(SFX_BACK);
+	else if (!list && e->list) sfx_play(SFX_SELECT);
+	else if (cur != e->cur || sel != e->list_sel) sfx_play(SFX_MOVE);
+}
+
+/* labels for the launcher font: the app's arrow glyphs (U+2190..2193) become words */
+static void ctl_text(char *o, const char *s, int len) {
+	static const char *const arrow[4] = { "Left", "Up", "Right", "Down" };
+	int n = 0;
+	for (const unsigned char *p = (const unsigned char *)s; *p && n < len - 1; p++) {
+		if (p[0] == 0xE2 && p[1] == 0x86 && p[2] >= 0x90 && p[2] <= 0x93) {
+			for (const char *w = arrow[p[2] - 0x90]; *w && n < len - 1; w++) o[n++] = *w;
+			p += 2;
+			continue;
+		}
+		o[n++] = (char)*p;
+	}
+	o[n] = 0;
+}
+
+/* a button's value: "Nothing", "(player default)", the actions file label of a single action, else the
+ * built-in labels ("Space / Z") */
+static void ctl_value(const char *v, char *o, int len) {
+	char t[120];
+	const char *p = v;
+	pspurp_action a;
+	int n = 0;
+	if (!v[0]) { snprintf(o, len, "(player default)"); return; }
+	if (!strcasecmp(v, "none")) { snprintf(o, len, "Nothing"); return; }
+	while (pspurp_action_next(&p, &a)) n++;
+	if (n == 1) ce_action_text(&det_ed, v, t, sizeof t);
+	else pspurp_controls_label(v, t, sizeof t);
+	ctl_text(o, t, len);
+}
 
 static int ctl_mapped(int i) { return strcasecmp(det_c.act[i], "none") != 0; }
 
@@ -1458,12 +1494,17 @@ static void ctl_sym(float x, float y, int which, uint32_t c) {
 }
 
 /* pixel PSP (left column): shoulders, d-pad, stick, screen with the stick mode, face buttons, Select / Start;
- * mapped buttons in the game's colour, unmapped ("none") muted */
-static void draw_ctl_map(float x0, float y0, float a, unsigned acc) {
-	uint32_t on = with_alpha(acc, a), off = col_alpha(C_MUTED, a), edge = col_alpha(C_EDGE, a);
+ * mapped buttons in the game's colour, unmapped ("none") muted, the selected one white in a 1 px frame */
+static void draw_ctl_map(float x0, float y0, float a, unsigned acc, int sel) {
+	uint32_t on = with_alpha(acc, a), off = col_alpha(C_MUTED, a), edge = col_alpha(C_EDGE, a), hi = col_alpha(C_TEXT, a);
 	float w = 152, cx = x0 + w / 2;
-	gfx_rect(x0 + 6, y0, 30, 4, ctl_mapped(PCTL_L) ? on : off);
-	gfx_rect(x0 + w - 36, y0, 30, 4, ctl_mapped(PCTL_R) ? on : off);
+	float bx[PCTL_N], by[PCTL_N], bw[PCTL_N], bh[PCTL_N];
+#define AT(i, X, Y, W, H) (bx[i] = (X), by[i] = (Y), bw[i] = (W), bh[i] = (H))
+#define COL(i) ((i) == sel ? hi : ctl_mapped(i) ? on : off)
+	AT(PCTL_L, x0 + 6, y0, 30, 4);
+	AT(PCTL_R, x0 + w - 36, y0, 30, 4);
+	gfx_rect(bx[PCTL_L], by[PCTL_L], 30, 4, COL(PCTL_L));
+	gfx_rect(bx[PCTL_R], by[PCTL_R], 30, 4, COL(PCTL_R));
 	gfx_rrect(x0, y0 + 5, w, 64, 6, edge);
 	gfx_rrect(x0 + 2, y0 + 7, w - 4, 60, 5, HEX(TH_BAR_BG, (int)(255 * a)));
 	/* screen */
@@ -1473,62 +1514,174 @@ static void draw_ctl_map(float x0, float y0, float a, unsigned acc) {
 	gfx_text(FACE_I, cx, baseline_mid(FACE_I, y0 + 38), det_c.stick[0] ? det_c.stick : "default", col_alpha(C_TEXT, a), ALIGN_CENTER);
 	/* d-pad */
 	float dx = x0 + 19, dy = y0 + 26;
-	gfx_rect(dx - 3, dy - 11, 7, 8, ctl_mapped(PCTL_UP) ? on : off);
-	gfx_rect(dx - 3, dy + 4, 7, 8, ctl_mapped(PCTL_DOWN) ? on : off);
-	gfx_rect(dx - 11, dy - 3, 8, 7, ctl_mapped(PCTL_LEFT) ? on : off);
-	gfx_rect(dx + 4, dy - 3, 8, 7, ctl_mapped(PCTL_RIGHT) ? on : off);
+	AT(PCTL_UP, dx - 3, dy - 11, 7, 8);
+	AT(PCTL_DOWN, dx - 3, dy + 4, 7, 8);
+	AT(PCTL_LEFT, dx - 11, dy - 3, 8, 7);
+	AT(PCTL_RIGHT, dx + 4, dy - 3, 8, 7);
+	for (int i = PCTL_UP; i <= PCTL_RIGHT; i++) gfx_rect(bx[i], by[i], bw[i], bh[i], COL(i));
 	/* stick nub */
 	gfx_rect(dx - 4, y0 + 48, 9, 9, edge);
 	gfx_rect(dx - 3, y0 + 49, 7, 7, strcasecmp(det_c.stick, "off") ? on : off);
 	/* face buttons */
 	float fx = x0 + w - 23, fy = y0 + 23;
-	ctl_sym(fx, fy - 10, 0, ctl_mapped(PCTL_TRIANGLE) ? on : off);
-	ctl_sym(fx + 10, fy, 1, ctl_mapped(PCTL_CIRCLE) ? on : off);
-	ctl_sym(fx, fy + 10, 2, ctl_mapped(PCTL_CROSS) ? on : off);
-	ctl_sym(fx - 10, fy, 3, ctl_mapped(PCTL_SQUARE) ? on : off);
+	AT(PCTL_TRIANGLE, fx, fy - 10, 7, 7);
+	AT(PCTL_CIRCLE, fx + 10, fy, 7, 7);
+	AT(PCTL_CROSS, fx, fy + 10, 7, 7);
+	AT(PCTL_SQUARE, fx - 10, fy, 7, 7);
+	ctl_sym(bx[PCTL_TRIANGLE], by[PCTL_TRIANGLE], 0, COL(PCTL_TRIANGLE));
+	ctl_sym(bx[PCTL_CIRCLE], by[PCTL_CIRCLE], 1, COL(PCTL_CIRCLE));
+	ctl_sym(bx[PCTL_CROSS], by[PCTL_CROSS], 2, COL(PCTL_CROSS));
+	ctl_sym(bx[PCTL_SQUARE], by[PCTL_SQUARE], 3, COL(PCTL_SQUARE));
 	/* select / start */
-	gfx_rect(x0 + w - 36, y0 + 58, 9, 3, ctl_mapped(PCTL_SELECT) ? on : off);
-	gfx_rect(x0 + w - 23, y0 + 58, 9, 3, ctl_mapped(PCTL_START) ? on : off);
+	AT(PCTL_SELECT, x0 + w - 36, y0 + 58, 9, 3);
+	AT(PCTL_START, x0 + w - 23, y0 + 58, 9, 3);
+	gfx_rect(bx[PCTL_SELECT], by[PCTL_SELECT], 9, 3, COL(PCTL_SELECT));
+	gfx_rect(bx[PCTL_START], by[PCTL_START], 9, 3, COL(PCTL_START));
+	if (sel >= 0 && sel < PCTL_N) gfx_frame(bx[sel] - 2, by[sel] - 2, bw[sel] + 4, bh[sel] + 4, 1, hi, 0, 0, 0);
+#undef AT
+#undef COL
+}
+
+#define CR_X 224                  /* right column */
+#define CR_R 424
+#define CR_LIST_Y 74              /* first list row (top) */
+#define CR_LIST_P 13
+#define CR_ROW_Y 104              /* first option row (top) */
+#define CR_ROW_P 21
+
+/* "Cross does" list (actions, or the fixed system shortcuts) in the right column */
+static void draw_ctl_list(const CtlEdit *e, float a, float rise, unsigned acc) {
+	char t[120], b[120], fit[160];
+	if (e->list == CE_LIST_SYSTEM) snprintf(b, sizeof b, "SYSTEM (FIXED)");
+	else snprintf(b, sizeof b, "%s DOES", pspurp_ctl_names[e->list_btn]);
+	section(CR_X, 64 + rise, b, a);
+	for (int r = 0; r < CE_LIST_VIS; r++) {
+		int k = e->list_scroll + r, cur, seen;
+		if (!ce_list_row(e, k, t, sizeof t, &cur, &seen)) break;
+		ctl_text(b, t, sizeof b);
+		float y = CR_LIST_Y + r * CR_LIST_P + rise;
+		int sel = e->list == CE_LIST_PICK && k == e->list_sel;
+		if (sel) sel_row(CR_X - 4, y, CR_R - CR_X + 2, CR_LIST_P, a);
+		if (cur) gfx_rect(CR_X - 9, y + 5, 3, 3, with_alpha(acc, a));
+		float tw = seen ? 128 : 178;
+		gfx_text(FACE_S, CR_X + 10, baseline_mid(FACE_S, y + CR_LIST_P / 2.0f), text_fit(FACE_S, b, tw, fit, sizeof fit),
+		         col_alpha(sel || cur || e->list == CE_LIST_SYSTEM ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+		if (seen) gfx_text(FACE_I, CR_R - 4, baseline_mid(FACE_I, y + CR_LIST_P / 2.0f), "GAME USES", with_alpha(acc, a), ALIGN_RIGHT);
+	}
+	if (e->list_n > CE_LIST_VIS) {   /* scrollbar */
+		float th = CE_LIST_VIS * CR_LIST_P, bh = th * CE_LIST_VIS / e->list_n;
+		if (bh < 8) bh = 8;
+		int ms = e->list_n - CE_LIST_VIS;
+		float by = CR_LIST_Y + rise + (th - bh) * e->list_scroll / ms;
+		gfx_rect(429, CR_LIST_Y + rise, 2, th, HEX(TH_SEL, (int)(255 * a)));
+		gfx_rect(429, by, 2, bh, with_alpha(acc, a));
+	}
+}
+
+/* the selected button's action + the option rows */
+static void draw_ctl_rows(const CtlEdit *e, float a, float rise, unsigned acc) {
+	static const char *const names[] = { "Stick mode", "Preset", "Save as new preset", "Reset to Auto", "System shortcuts" };
+	char v[160], fit[200];
+	int btn = e->cur < PCTL_N ? e->cur : e->last_btn, on_map = e->cur < PCTL_N;
+	gfx_text(FACE_S, CR_X, baseline_mid(FACE_S, 64 + rise), pspurp_ctl_glyphs[btn], col_alpha(on_map ? C_ACCENT : C_MUTED, a), ALIGN_LEFT);
+	ctl_value(det_c.act[btn], v, sizeof v);
+	text_sh(FACE_M, CR_X, baseline_top(FACE_M, 72 + rise), text_fit(FACE_M, v, CR_R - CR_X, fit, sizeof fit),
+	        col_alpha(on_map ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+	gfx_rect(CR_X, 96 + rise, CR_R - CR_X, 1, HEX(TH_SEL, (int)(255 * a)));
+	for (int r = 0; r < CE_CURSORS - CE_ROW_STICK; r++) {
+		int row = CE_ROW_STICK + r, sel = e->cur == row;
+		float y = CR_ROW_Y + r * CR_ROW_P + rise, mid = y + (CR_ROW_P - 2) / 2.0f;
+		if (sel) sel_row(CR_X - 4, y, CR_R - CR_X + 8, CR_ROW_P - 2, a);
+		const char *name = row == CE_ROW_RESET && !e->has_auto ? "Reset to default" : names[r];
+		gfx_text(FACE_S, CR_X + 10, baseline_mid(FACE_S, mid), name, col_alpha(sel ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+		v[0] = 0;
+		if (row == CE_ROW_STICK) snprintf(v, sizeof v, "%s", det_c.stick[0] ? det_c.stick : "default");
+		else if (row == CE_ROW_PRESET) ctl_text(v, e->npl ? e->pl[e->pl_sel].name : "-", sizeof v);
+		else if (row == CE_ROW_SYSTEM) snprintf(v, sizeof v, "locked");
+		if (!v[0]) continue;
+		int arrows = sel && (row == CE_ROW_STICK || row == CE_ROW_PRESET);
+		float vr = CR_R - (arrows ? 10 : 2), vmax = row == CE_ROW_PRESET ? 96 : 70;
+		const char *vt = text_fit(FACE_S, v, vmax, fit, sizeof fit);
+		gfx_text(FACE_S, vr, baseline_mid(FACE_S, mid), vt,
+		         row == CE_ROW_SYSTEM ? col_alpha(C_MUTED, a) : sel ? with_alpha(acc, a) : col_alpha(C_TEXT2, a), ALIGN_RIGHT);
+		if (arrows) {   /* pixel arrows either side of the value */
+			float lx = vr - text_width(FACE_S, vt) - 7, rx = CR_R - 5;
+			int cy = (int)mid;
+			for (int i = 0; i < 3; i++) {
+				gfx_rect(lx + i, cy - i, 1, 2 * i + 1, col_alpha(C_ACCENT, a));
+				gfx_rect(rx + 2 - i, cy - i, 1, 2 * i + 1, col_alpha(C_ACCENT, a));
+			}
+		}
+	}
 }
 
 static void draw_controls_page(const Game *g, float a, float rise, unsigned acc) {
-	char fit[200];
+	const CtlEdit *e = &det_ed;
+	char fit[200], b[200];
 	section(56, 50 + rise, "CONTROLS", a);
-	gfx_text(FACE_S, 424, baseline_mid(FACE_S, 50 + rise), det_c_own ? "This game's own" : "Default",
-	         det_c_own ? with_alpha(acc, a) : col_alpha(C_MUTED, a), ALIGN_RIGHT);
-	/* left: title, preset, map */
+	const char *src = e->edits ? "Edited" : det_c.source == PCTL_SRC_GAME ? "This game's own" : "Default";
+	gfx_text(FACE_S, 424, baseline_mid(FACE_S, 50 + rise), src,
+	         e->edits || det_c.source == PCTL_SRC_GAME ? with_alpha(acc, a) : col_alpha(C_MUTED, a), ALIGN_RIGHT);
+	/* left: title, preset, map, the keys the game also uses */
 	text_sh(FACE_M, 56, baseline_top(FACE_M, 64 + rise), text_fit(FACE_M, g->title, 152, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
-	const char *pn = det_c.name[0] ? det_c.name : det_c.preset[0] ? det_c.preset : "No mapping";
-	gfx_text(FACE_S, 56, baseline_top(FACE_S, 82 + rise), text_fit(FACE_S, pn, 152, fit, sizeof fit), col_alpha(C_TEXT2, a), ALIGN_LEFT);
-	draw_ctl_map(56, 106 + rise, a, acc);
-	if (det_c.mouse[0]) {
-		snprintf(fit, sizeof fit, "Virtual mouse: %s", det_c.mouse);
-		gfx_text(FACE_S, 56, baseline_top(FACE_S, 184 + rise), fit, col_alpha(C_MUTED, a), ALIGN_LEFT);
-	}
-	/* right: the list (scrolls) */
-	int ms = controls_max_scroll();
-	if (det_scroll > ms) det_scroll = ms;
-	gfx_rect(CL_X - 10, 60 + rise, 1, CL_BOT - 60, HEX(TH_SEL, (int)(255 * a)));
-	for (int i = 0; i < CL_VIS && det_scroll + i < cl_n; i++) {
-		const CtlRow *r = &cl_rows[det_scroll + i];
-		float y = CL_TOP + i * CL_ROW + rise;
-		if (r->kind == CL_HEAD) section(CL_X, y + 7, r->t, a);
-		else if (r->kind == CL_TEXT) gfx_text(FACE_S, CL_X, baseline_mid(FACE_S, y + 7), r->t, col_alpha(C_TEXT2, a), ALIGN_LEFT);
-		else {
-			if (r->kind == CL_KV) gfx_text(FACE_S, CL_X, baseline_mid(FACE_S, y + 7), r->k, col_alpha(C_MUTED, a), ALIGN_LEFT);
-			gfx_text(FACE_S, CL_VALX, baseline_mid(FACE_S, y + 7), r->t, col_alpha(C_TEXT, a), ALIGN_LEFT);
+	ctl_text(b, det_c.name[0] ? det_c.name : det_c.preset[0] ? det_c.preset : "No mapping", sizeof b);
+	gfx_text(FACE_S, 56, baseline_top(FACE_S, 82 + rise), text_fit(FACE_S, b, 152, fit, sizeof fit), col_alpha(C_TEXT2, a), ALIGN_LEFT);
+	int sel = e->list == CE_LIST_PICK ? e->list_btn : e->list ? -1 : e->cur < PCTL_N ? e->cur : -1;
+	draw_ctl_map(56, 104 + rise, a, acc, sel);
+	if (e->n_seen) {
+		int n = snprintf(b, sizeof b, "Game also uses: ");
+		for (int k = 0; k < e->n_seen && n < (int)sizeof b - 30; k++) {
+			char t[32];
+			pspurp_action ka;
+			snprintf(ka.kind, sizeof ka.kind, "key");
+			snprintf(ka.arg, sizeof ka.arg, "%s", e->seen_raw[e->seen[k]]);
+			ka.quiet = 0;
+			pspurp_action_label(&ka, t, sizeof t);
+			n += snprintf(b + n, sizeof b - n, "%s%s", k ? ", " : "", t);
 		}
+		ctl_text(fit, b, sizeof fit);
+		/* two lines of 152 px, broken after a comma */
+		int cut = (int)strlen(fit);
+		while (cut > 0 && text_width(FACE_S, fit) > 152) {
+			while (cut > 0 && fit[cut] != ',') cut--;
+			if (cut <= 0) break;
+			char keep = fit[cut + 1];
+			fit[cut + 1] = 0;
+			int ok = text_width(FACE_S, fit) <= 152;
+			fit[cut + 1] = keep;
+			if (ok) break;
+			cut--;
+		}
+		if (cut > 0 && fit[cut] == ',' && text_width(FACE_S, fit) > 152) {
+			fit[cut + 1] = 0;
+			gfx_text(FACE_S, 56, baseline_top(FACE_S, 182 + rise), fit, with_alpha(acc, a), ALIGN_LEFT);
+			const char *rest = fit + cut + 2;
+			gfx_text(FACE_S, 56, baseline_top(FACE_S, 198 + rise), text_fit(FACE_S, rest, 152, b, sizeof b), with_alpha(acc, a), ALIGN_LEFT);
+		} else
+			gfx_text(FACE_S, 56, baseline_top(FACE_S, 182 + rise), text_fit(FACE_S, fit, 152, b, sizeof b), with_alpha(acc, a), ALIGN_LEFT);
+	} else if (!strcasecmp(e->engine, "retro")) {
+		snprintf(b, sizeof b, e->n_rmp ? "RetroArch remap files too" : "No RetroArch remap files");
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 182 + rise), b, col_alpha(C_MUTED, a), ALIGN_LEFT);
 	}
-	if (ms > 0) {
-		float th = CL_VIS * CL_ROW, bh = th * CL_VIS / cl_n;
-		if (bh < 8) bh = 8;
-		float by = CL_TOP + rise + (th - bh) * det_scroll / ms;
-		gfx_rect(429, CL_TOP + rise, 2, th, HEX(TH_SEL, (int)(255 * a)));
-		gfx_rect(429, by, 2, bh, with_alpha(acc, a));
-	}
-	hint(ICON_SQUARE, 232, 230 + rise, "Sort", a);
-	hint(ICON_CIRCLE, 316, 230 + rise, "Back", a);
-	if (ms > 0) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), "Up/Down scroll", col_alpha(C_MUTED, a), ALIGN_LEFT);
+	gfx_rect(CR_X - 10, 60 + rise, 1, 160, HEX(TH_SEL, (int)(255 * a)));
+	if (e->list) draw_ctl_list(e, a, rise, acc);
+	else draw_ctl_rows(e, a, rise, acc);
+	/* footer: the last action's message, else what the keys do here */
+	const char *left = "", *xl = 0, *ol = "Back";
+	if (e->list == CE_LIST_PICK) { xl = "Set"; ol = "Cancel"; left = "L / R page"; }
+	else if (e->list) left = "These can't change";
+	else if (e->cur < PCTL_N) { xl = "Change"; left = "D-pad: pick a button"; }
+	else if (e->cur == CE_ROW_STICK) { xl = "Next"; left = "Left / Right: stick mode"; }
+	else if (e->cur == CE_ROW_PRESET) { xl = "Use it"; left = "Left / Right: choose"; }
+	else if (e->cur == CE_ROW_SAVE) xl = "Save";
+	else if (e->cur == CE_ROW_RESET) { xl = "Reset"; left = e->has_auto ? "To the detected mapping" : "To the engine default"; }
+	else xl = "Show";
+	if (e->msg[0]) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), text_fit(FACE_S, e->msg, 168, fit, sizeof fit),
+	                        with_alpha(strstr(e->msg, "too big") ? TH_ERROR : acc, a), ALIGN_LEFT);
+	else if (left[0]) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), text_fit(FACE_S, left, 168, fit, sizeof fit),
+	                           col_alpha(C_MUTED, a), ALIGN_LEFT);
+	if (xl) hint(ICON_CROSS, 232, 230 + rise, xl, a);
+	hint(ICON_CIRCLE, 330, 230 + rise, ol, a);
 }
 
 static void draw_panel(void) {
@@ -1710,6 +1863,7 @@ static void read_ms_space(void) {
 
 /* ---------------------------------------------------------------- launching */
 static void open_panel(int p, int row) {
+	ctl_leave();   /* the Controls page writes its changes whenever the panel changes or closes */
 	sfx_play(p == P_ERROR ? SFX_ERROR : panel && !panel_closing ? SFX_SELECT : SFX_OPEN);
 	panel = p;
 	panel_closing = 0;
@@ -1718,6 +1872,7 @@ static void open_panel(int p, int row) {
 }
 static void close_panel(void) {
 	if (!panel || panel_closing) return;
+	ctl_leave();
 	sfx_play(SFX_CLOSE);
 	panel_closing = 1;
 	panel_t0 = now_ms;
@@ -2234,16 +2389,11 @@ static void handle_input(const Input *in) {
 			return;
 		}
 		if (panel == P_DETAILS && det_ctl) {
-			/* Controls page: read-only list; Square / Circle back to sort + details, Triangle closes */
-			int ms = controls_max_scroll();
-			int ns = det_scroll + in->rep_ud;
-			if (in->pressed & PSP_CTRL_LTRIGGER) ns -= CL_VIS;
-			if (in->pressed & PSP_CTRL_RTRIGGER) ns += CL_VIS;
-			if (ns < 0) ns = 0;
-			if (ns > ms) ns = ms;
-			if (ns != det_scroll) { det_scroll = ns; sfx_play(SFX_MOVE); }
-			if (in->pressed & (PSP_CTRL_SQUARE | PSP_CTRL_CIRCLE)) { det_ctl = 0; sfx_play(SFX_BACK); }
+			/* Controls page: the editor (Circle backs out of a list, then to sort + details); Square back to sort +
+			 * details, Triangle closes; both write the changes */
+			if (in->pressed & PSP_CTRL_SQUARE) { ctl_leave(); sfx_play(SFX_BACK); }
 			else if (in->pressed & PSP_CTRL_TRIANGLE) close_panel();
+			else ctl_input(in->pressed, in->rep_ud, in->rep_lr);
 			return;
 		}
 		int rows = panel == P_DETAILS ? SORT_COUNT : SETTINGS_ROWS;
@@ -2322,7 +2472,7 @@ static void handle_input(const Input *in) {
 	if (panel) return; /* closing */
 	if (in->pressed & PSP_CTRL_START) { read_ms_space(); open_panel(P_SETTINGS, 0); return; }
 	if (lib_status != LIB_OK || !nview) return;
-	if (in->pressed & PSP_CTRL_TRIANGLE) { det_ctl = 0; open_panel(P_DETAILS, st.sort); return; }
+	if (in->pressed & PSP_CTRL_TRIANGLE) { open_panel(P_DETAILS, st.sort); return; }
 	if (in->pressed & PSP_CTRL_LTRIGGER) { change_filter(-1); return; }
 	if (in->pressed & PSP_CTRL_RTRIGGER) { change_filter(1); return; }
 	if (in->pressed & PSP_CTRL_CROSS) { sfx_play(SFX_SELECT); try_start(); return; }

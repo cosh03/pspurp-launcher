@@ -1,0 +1,148 @@
+/* Host tests for the shared controls editor model (pspurp_ctl_edit.c): make -C tests/controls */
+#include <stdio.h>
+#include <string.h>
+#include "../../src/pspurp_ctl_edit.h"
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+enum { UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80, L = 0x100, R = 0x200, CIRCLE = 0x2000, CROSS = 0x4000 };
+
+static CtlEdit e;
+static pspurp_controls c;
+static char out[CE_OUT_MAX];
+
+static void to_row(int row) {
+	for (int i = 0; i < 8 && e.cur != row; i++) ce_key(&e, e.cur < row || e.cur < PCTL_N ? DOWN : UP);
+}
+
+int main(void) {
+	/* LOVE game without controls.cfg, an actions file, seen keys, a card presets.cfg with another engine's preset */
+	CHECK(pspurp_controls_load(&c, "/nonexistent-game", "love") == 0 && c.source == PCTL_SRC_BUILTIN);
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "love");
+	strcpy(e.presets, "[pico-mine]\nengine = pico8\nname = Mine\n\n[love-x]\nengine = love\nname = Card LOVE\nCROSS = key:x\n");
+	e.presets_len = (int)strlen(e.presets);
+	strcpy(e.actions, "# love actions\nkey:up\t\xE2\x86\x91 key\nkey:space\tSpace key\nkey:c\tC key\nkey:lshift\tLeft Shift key\n"
+	       "pad:a\tGamepad A\r\nmouse:1\tLeft click\n");
+	e.has_actions_file = 1;
+	CHECK(ce_set_auto(&e, "version = 1\nengine = love\npreset = love-keyboard\nname = Auto\nCROSS = key:c\n") == 1);
+	CHECK(!strcmp(e.autoc.act[PCTL_CROSS], "key:c") && e.autoc.act[PCTL_UP][0]);   /* filled from its preset */
+	ce_set_seen(&e, "c\nLShift\n# x\nspace\n");
+	ce_init(&e, &c);
+	CHECK(e.n_act == 6 && !strcmp(e.actions + e.lab_off[4], "Gamepad A"));
+	ce_action_text(&e, "pad:a", out, sizeof out);
+	CHECK(!strcmp(out, "Gamepad A"));
+	int card = -1, pico = 0;
+	for (int k = 0; k < e.npl; k++) { if (!strcmp(e.pl[k].id, "love-x")) card = k; pico |= !strcmp(e.pl[k].id, "pico-mine"); }
+	CHECK(card >= 0 && !pico && !strcmp(e.pl[card].name, "Card LOVE"));   /* only this engine's presets */
+	CHECK(!strcmp(e.pl[e.pl_sel].id, "love-gamepad"));
+	CHECK(e.n_seen_raw == 3 && e.n_seen == 3);
+
+	/* map navigation + pick list: Nothing, the seen keys, then the actions (minus the seen ones) */
+	CHECK(e.cur == PCTL_CROSS);
+	ce_key(&e, UP);
+	CHECK(e.cur == PCTL_TRIANGLE);
+	ce_key(&e, DOWN);
+	CHECK(ce_key(&e, CROSS) == CE_CHANGED && e.list == CE_LIST_PICK && e.list_btn == PCTL_CROSS);
+	CHECK(e.pick[0] == CE_PICK_NOTHING && e.pick[1] == -2 && e.pick[2] == -3 && e.list_n == 1 + 3 + 3);
+	CHECK(e.list_sel == 5);                         /* starts on the current action (pad:a) */
+	int cur, seen;
+	CHECK(ce_list_row(&e, 1, out, sizeof out, &cur, &seen) && seen && !cur);
+	CHECK(ce_list_row(&e, 5, out, sizeof out, &cur, &seen) && cur && !seen && !strcmp(out, "Gamepad A"));
+	CHECK(!ce_list_row(&e, e.list_n, out, sizeof out, &cur, &seen));
+	ce_key(&e, L);                                  /* page up to Nothing, then down to "c" (seen) */
+	CHECK(e.list_sel == 0);
+	ce_key(&e, DOWN);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.act[PCTL_CROSS], "key:c") && e.edits == 1 && e.n_seen == 2 && e.list == CE_LIST_NONE);
+	CHECK(c.source == PCTL_SRC_GAME && !strcmp(c.engine, "love"));
+	ce_key(&e, CROSS);                              /* Circle cancels a list without a change */
+	CHECK(ce_key(&e, CIRCLE) == CE_CHANGED && e.list == CE_LIST_NONE && e.edits == 1);
+
+	/* stick mode */
+	to_row(CE_ROW_STICK);
+	CHECK(e.cur == CE_ROW_STICK);
+	ce_key(&e, RIGHT);                              /* analog -> off */
+	CHECK(!strcmp(c.stick, "off"));
+	ce_key(&e, LEFT); ce_key(&e, LEFT);
+	CHECK(!strcmp(c.stick, "mouse"));
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.stick, "analog"));
+	ce_key(&e, UP);
+	CHECK(e.cur == PCTL_START || e.cur == PCTL_DOWN || e.cur == PCTL_CROSS);   /* back to the last button */
+
+	/* preset row: cycle, apply the card preset */
+	to_row(CE_ROW_PRESET);
+	while (e.pl_sel != card) ce_key(&e, RIGHT);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.preset, "love-x") && !strcmp(c.act[PCTL_CROSS], "key:x") && strstr(e.msg, "Card LOVE"));
+
+	/* save as new preset: appended to presets.cfg after a blank line */
+	strcpy(c.stick, "off");
+	to_row(CE_ROW_SAVE);
+	ce_key(&e, CROSS);
+	CHECK(e.saved_preset && !strcmp(c.preset, "user-psp-1") && !strcmp(c.name, "My preset 1"));
+	CHECK(strstr(e.presets, "\n\n[user-psp-1]\nengine = love\nname = My preset 1\nstick = off\n") != NULL);
+	CHECK(e.presets_len == (int)strlen(e.presets) && !strcmp(e.pl[e.pl_sel].id, "user-psp-1"));
+	CHECK(!strcmp(e.msg, "Saved as My preset 1"));
+	ce_key(&e, CROSS);
+	CHECK(strstr(e.presets, "\n\n[user-psp-2]\n") != NULL && !strcmp(c.preset, "user-psp-2"));
+	/* the appended text parses back as a preset of this engine */
+	static pspurp_controls back;
+	CHECK(pspurp_controls_parse(&back, e.presets, "user-psp-1") > 0 && !strcmp(back.engine, "love") && !strcmp(back.stick, "off"));
+
+	/* reset: to the Auto mapping when there is one */
+	to_row(CE_ROW_RESET);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.act[PCTL_CROSS], "key:c") && !strcmp(c.preset, "love-keyboard") && !strcmp(e.msg, "Back to the Auto mapping"));
+	e.has_auto = 0;                                 /* ... else to the engine default */
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.preset, "love-gamepad") && !strcmp(c.act[PCTL_CROSS], "pad:a") && !strcmp(c.stick, "analog"));
+
+	/* system shortcuts: read-only list */
+	to_row(CE_ROW_SYSTEM);
+	ce_key(&e, CROSS);
+	CHECK(e.list == CE_LIST_SYSTEM && e.list_n >= 4);
+	CHECK(ce_list_row(&e, 0, out, sizeof out, &cur, &seen) && out[0]);
+	ce_key(&e, CIRCLE);
+	CHECK(e.list == CE_LIST_NONE && ce_key(&e, CIRCLE) == CE_BACK);
+
+	/* controls.cfg output */
+	int n = pspurp_controls_format(&c, 0, out, sizeof out);
+	CHECK(n > 0 && strstr(out, "version = 1\nengine = love\npreset = love-gamepad\n") == out);
+
+	/* presets.cfg full: no save */
+	e.presets_full = 1;
+	to_row(CE_ROW_SAVE);
+	int len = e.presets_len;
+	ce_key(&e, CROSS);
+	CHECK(e.presets_len == len && strstr(e.msg, "too big"));
+
+	/* PICO-8 without an actions file: the actions come from the presets */
+	CHECK(pspurp_controls_load(&c, "/nonexistent-game", "pico8") == 0);
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "pico8");
+	ce_init(&e, &c);
+	CHECK(e.n_act > 0 && e.npl > 0 && !e.has_auto);
+	ce_key(&e, CROSS);
+	CHECK(e.list == CE_LIST_PICK && e.list_n == 1 + e.n_act);
+
+	/* RetroArch: .rmp list + text byte-identical to the app's rmp_text (pspurp/core/controls.py) */
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "retro");
+	ce_set_rmp(&e, "PSP/RETROARCH/CONFIG/gpSP/Game.rmp\r\n/PSP/RETROARCH/remaps/gpSP/Game.rmp\n# x\n");
+	CHECK(e.n_rmp == 2 && !strcmp(e.rmp[1], "PSP/RETROARCH/remaps/gpSP/Game.rmp"));
+	pspurp_controls_clear(&c);
+	CHECK(pspurp_controls_parse(&c, "version = 1\nengine = retro\nstick = analog\nUP = retro:up\nDOWN = retro:down\n"
+	      "LEFT = retro:left\nRIGHT = ~retro:RIGHT\nCROSS = ~retro:A retro:b\nCIRCLE = key:x retro:a\nSQUARE = retro:y\n"
+	      "TRIANGLE = retro:x\nL = retro:l2\nR = retro:r3\nSTART = retro:start\nSELECT = none\n", 0) > 0);
+	ce_rmp_text(&c, out, sizeof out);
+	CHECK(!strcmp(out, "input_player1_btn_up = \"4\"\ninput_player1_btn_down = \"5\"\ninput_player1_btn_left = \"6\"\n"
+	      "input_player1_btn_right = \"7\"\ninput_player1_btn_b = \"8\"\ninput_player1_btn_a = \"8\"\n"
+	      "input_player1_btn_y = \"1\"\ninput_player1_btn_x = \"9\"\ninput_player1_btn_l = \"12\"\n"
+	      "input_player1_btn_r = \"15\"\ninput_player1_btn_start = \"3\"\ninput_player1_btn_select = \"-1\"\n"
+	      "input_player1_analog_dpad_mode = \"0\"\n"));
+
+	printf(fails ? "ctl_edit tests: %d FAILED\n" : "ctl_edit tests: all passed\n", fails);
+	return fails != 0;
+}
