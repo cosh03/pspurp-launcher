@@ -350,6 +350,7 @@ static void pw_usb_stop(void) {
 #define PW_EV 16
 static volatile unsigned pw_ev_flags[PW_EV], pw_ev_t[PW_EV], pw_ev_n;
 static volatile unsigned main_beat;
+static volatile int devpower_seen;   /* ms0:/PSP/PSPURP/devpower.txt (the menu plugin's mark, see pspurp-menu) */
 static const char *volatile main_at = "start";
 
 static int power_cb(int unknown, int flags, void *arg) {
@@ -367,6 +368,8 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pw_switch_t = ms_now() | 1;
 			pspurp_remote_pause(1);
 			if (devlink_loaded() || usb_watching()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
+			/* developer mode ran in this power cycle: the menu plugin turns the switch into a power-off (standby) */
+			if (devpower_seen) logf_("power: devpower: PSPLink ran in this power cycle: the menu plugin powers the PSP off (standby) instead of sleeping");
 			/* written now, before returning (the ring and the log thread wait until after the wake) */
 			logf_("power: suspending (flags %08X, main loop at %s, usb %03X)", (unsigned)flags, main_at, sceUsbGetState());
 			log_flush_force(150, 1);
@@ -1908,7 +1911,7 @@ static void draw_panel(void) {
 			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
 			"USB storage now, for syncing with PSPURP on the PC.",
 			"Cable in starts Connect to PC (not in developer mode).",
-			"Cable = PC control (PSPLink). Toggle: hold L+R+Select.",
+			"PC control (PSPLink), L+R+Select. Sleep then powers off (till power-off).",
 			"Launcher and players log more. Always on in developer mode.",
 			"Read the library from the Memory Stick again.",
 			"Model, firmware, CFW, battery, CFW installers.",
@@ -2135,6 +2138,7 @@ static void start_installer(const StagedItem *it) {
 static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t, power_tick_t;
 static int power_locked;
 static int usb_host_seen, usb_lost, usb_last_st = -1, usb_auto_cable = -1;
+static unsigned usb_auto_settle_t;   /* the bus driver (re)started: the cable bit is not trusted for 1 s */
 static char usb_why[64];
 static int usb_remote;   /* this export was asked for by the PC (developer mode, "storage open" over host0:) */
 
@@ -2143,7 +2147,12 @@ static void usb_auto_arm(void) {
 	 * state can be read; a cable already in
 	 * when this runs does not count: only plugging it in does */
 	if (usb_watch_start() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
-	usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+	/* the cable bit comes up a moment after the bus driver starts: read right away, a cable already in looked
+	 * "plugged in" a frame later, so every restart after an eject went straight back to USB mode */
+	int cable = 0;
+	for (int i = 0; i < 8 && !cable; i++) { sceKernelDelayThread(50000); cable = (usb_state() & USB_ST_CABLE) != 0; }
+	usb_auto_cable = cable;
+	usb_auto_settle_t = ms_now() | 1;
 }
 
 /* ---- the PC must not rewrite files in the running launcher's own folder during the export ----
@@ -2850,7 +2859,7 @@ static int power_frame(void) {
 			int w = usb_watch_wake();
 			if (w) logf_("usb: cable watch back after the wake (bus start %08X)", (unsigned)w);
 			else if (st.usb_auto) logf_("usb: cable watch back after the wake");
-			if (st.usb_auto) usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+			if (st.usb_auto) { usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0; usb_auto_settle_t = now_ms | 1; }
 		}
 		if (done) {
 			pw_wake_t = pw_link_t = 0;
@@ -3000,11 +3009,16 @@ int main(int argc, char *argv[]) {
 		if (!panel && !starting && !held) dev_combo(in.held);
 		if (devlink_loaded() && !starting && !held) dev_launch();
 		if (devlink_loaded() && !starting && !held) { dev_battery(); dev_storage(); }
+		{   /* the menu plugin's developer-mode power mark, looked up every 2 s */
+			static unsigned t_dp;
+			if (!held && !usb_mode && now_ms - t_dp >= 2000) { t_dp = now_ms; devpower_seen = path_exists("ms0:/PSP/PSPURP/devpower.txt"); }
+		}
 		/* Connect when the cable is plugged in (Settings): the cable going from out to in, on the home screen */
 		if (st.usb_auto && !dev_on && !held && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
 			usb_auto_t = now_ms;
 			int cable = (usb_state() & USB_ST_CABLE) != 0;
-			if (cable && !usb_auto_cable && !panel && !starting) { usb_auto_cable = 1; usb_enter("cable"); continue; }
+			int settling = usb_auto_settle_t && now_ms - usb_auto_settle_t < 1000;   /* a cable seen now was already in */
+			if (cable && !usb_auto_cable && !settling && !panel && !starting) { usb_auto_cable = 1; usb_enter("cable"); continue; }
 			usb_auto_cable = cable;
 		}
 		/* System / confirm screens: battery and charger live, not as they were when the screen opened */
