@@ -536,6 +536,17 @@ static Game *cur_game(void) { return nview ? &lib.games[view[sel]] : NULL; }
 static volatile int link_failed;  /* the link did not load / start: not retried until a USB session or a restart */
 static char link_err[160];
 static int link_fb_armed = 1;     /* USB storage fallback allowed (once per plug-in; not right after a USB restart) */
+/* the "once per plug-in" across launcher restarts (game returns, USB restarts): PSP/PSPURP/fallback.txt exists from
+ * a fallback until the cable is seen out */
+#define FB_MARK "ms0:/PSP/PSPURP/fallback.txt"
+static void fb_used(void) {
+	link_fb_armed = 0;
+	FILE *f = fopen(FB_MARK, "w");
+	if (f) { fputs("USB storage fallback used for this plug-in (removed when the cable is out)\n", f); fclose(f); }
+}
+static void fb_rearm(void) {
+	if (!link_fb_armed) { link_fb_armed = 1; sceIoRemove(FB_MARK); }
+}
 static int jr_append(const char *type, const char *fields);
 static void jr_state(int force);
 static void run_begin(const Game *g);
@@ -3046,17 +3057,38 @@ static void link_watch(int held) {
 	t = now_ms;
 	if (!usb_watching() && !usb_prepared()) return;
 	link_cable = (usb_state() & USB_ST_CABLE) != 0;
-	if (!link_cable) { link_fb_armed = 1; return; }
+	if (!link_cable) { fb_rearm(); return; }
 	if (!link_failed) { if (dev_on) dev_start(0); else link_start("cable in"); }
 	if (link_failed && link_fb_armed && !panel) {
-		link_fb_armed = 0;
+		fb_used();
 		logf_("link: load failed %s -> usb storage", link_err);
 		usb_enter("link missing");
 	}
 }
-/* top bar: the link could not start (missing / broken PSP/GAME/PSPURPLINK), cable in */
-static void draw_nolink_badge(void) {
-	const char *lab = "NO PC LINK";
+/* the link is up with the cable in, but no PC answered on it (no PSPURP app / relay: Windows, a plain Linux):
+ * after 10 s the old USB storage connect, once per plug-in, so the PC still sees the card. The link stays loaded
+ * (the storage swap takes it off the bus and puts it back after the eject), so a PC app started later finds it. */
+static int link_nohost;          /* the fallback ran for this plug-in: top-bar hint */
+static void link_nohost_watch(int held) {
+	static unsigned t, up_t;
+	static int answered;
+	if (!st.link_auto || !devlink_loaded() || usb_mode || held || starting) return;
+	if (now_ms - t < 250) return;
+	t = now_ms;
+	int cable = (sceUsbGetState() & USB_ST_CABLE) != 0;
+	link_cable = cable;
+	if (!cable) { fb_rearm(); up_t = 0; answered = 0; link_nohost = 0; return; }
+	if (link_connected()) { answered = 1; link_nohost = 0; return; }
+	if (!up_t) up_t = now_ms | 1;
+	if (!answered && link_fb_armed && now_ms - up_t >= 10000 && !panel) {
+		fb_used();
+		link_nohost = 1;
+		logf_("link: no PC answered -> usb storage (usb %03X)", sceUsbGetState());
+		usb_enter("no pc answered");
+	}
+}
+/* top bar: the link could not start (missing / broken PSP/GAME/PSPURPLINK), or no PC answered on it; cable in */
+static void draw_nolink_badge(const char *lab) {
 	float w = text_width(FACE_D, lab) + 10;
 	if (hud_right - w < hud_left) return;
 	float x = (int)(hud_right - w);
@@ -3481,6 +3513,7 @@ int main(int argc, char *argv[]) {
 	journal_boot(ret_tag);
 	/* the restart after a USB session (or its update): no storage fallback until the cable was out */
 	if (ret_tag && (!strcmp(ret_tag, "usb") || !strcmp(ret_tag, "update"))) link_fb_armed = 0;
+	if (path_exists(FB_MARK)) link_fb_armed = 0;   /* used for this plug-in already (until the cable is out) */
 	self_snapshot();   /* the plugin files as they are: a sync over the link that changes them restarts us */
 	/* the cable watch: loads the link (user mode) or, in developer mode, notices a link that failed to start */
 	if (st.link_auto && !devlink_loaded()) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
@@ -3522,6 +3555,7 @@ int main(int argc, char *argv[]) {
 		/* the PC link: loaded when the cable is in (Settings "PC link when the cable is in") */
 		main_at = "link";
 		link_watch(held);
+		link_nohost_watch(held);
 		if (!held) {   /* journal: the PC's acks (host0: at once, journal.ack every 5 s while linked), state changes */
 			static unsigned t_ack, t_st;
 			unsigned a = pspurp_remote_journal_ack();
@@ -3600,7 +3634,8 @@ int main(int argc, char *argv[]) {
 		if (panel) draw_panel();
 		draw_toast();
 		if (devlink_loaded() && (dev_on || link_connected())) draw_link_badge();
-		else if (link_failed && link_cable && st.link_auto) draw_nolink_badge();
+		else if (link_failed && link_cable && st.link_auto) draw_nolink_badge("NO PC LINK");
+		else if (link_nohost && link_cable && st.link_auto && devlink_loaded()) draw_nolink_badge("NO PC ANSWER");
 		unsigned bt = now_ms - boot_t0;
 		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
 		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
