@@ -20,7 +20,9 @@
 #define PID_STOR 0x1C8
 #define PID_HOSTFS 0x1C9   /* PSPLink's usbhostfs */
 void usb_disconnect_restore(void);
+static int hostfs_running(void);
 
+static int bus_watch, bus_down;   /* auto connect's cable watch (below) */
 static int prepared, mods_loaded, stor_started, active, swapped, ms_unassigned, ms_lost;
 static SceUID evf = -1;
 static char err[96], trace[160];
@@ -168,7 +170,39 @@ void usb_disconnect(void) {
 	ms_reclaim();   /* last: the export is over in every case */
 }
 
-int usb_state(void) { return prepared ? sceUsbGetState() : 0; }
+int usb_state(void) {
+	if (!prepared && !bus_watch) return 0;
+	int s = sceUsbGetState();
+	return s < 0 ? 0 : s;
+}
+
+/* ---- auto connect's cable watch: the bus driver only ----
+ * The storage modules (usbstor*, usbstorboot from flash0:/kd) are loaded at an actual connect, never to
+ * watch the cable: with them loaded the next sleep killed the PSP whenever the launcher had been started by
+ * a LoadExec (a game returning, the update restart, devboot) instead of the XMB. The bus driver alone reports
+ * the cable (bit 0x020); it is stopped before a suspend and started again after the wake. */
+int usb_watch_start(void) {
+	if (bus_watch || prepared) return 0;
+	if (!hostfs_running()) {
+		int r = sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
+		if (r < 0 && r != (int)E_ALREADY) { snprintf(err, sizeof err, "bus start %08X", (unsigned)r); return r; }
+	}
+	bus_watch = 1;
+	return 0;
+}
+int usb_watching(void) { return bus_watch && !bus_down && !stor_started && !active && !hostfs_running(); }
+int usb_watch_sleep(void) {
+	if (!usb_watching()) return 0;
+	sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, 0);
+	bus_down = 1;
+	return 1;
+}
+int usb_watch_wake(void) {
+	if (!bus_down) return 0;
+	bus_down = 0;
+	return sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
+}
+int usb_mods_loaded(void) { return mods_loaded; }
 
 unsigned usb_events(void) {
 	if (evf < 0) return 0;

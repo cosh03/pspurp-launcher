@@ -39,4 +39,12 @@ int usb_stop_all(char *out, int len, int timeout_ms);
 /* PSPLink's link on again (bus, usbhostfs, PID 0x1C9) after usb_stop_all when PSPLink was already resident */
 void usb_hostfs_start(char *out, int len);
 
+/* auto connect: watch the cable with the bus driver only (no storage modules until an actual connect); stopped
+ * before a suspend (from the power callback's helper thread) and started again after the wake */
+int usb_watch_start(void);
+int usb_watching(void);
+int usb_watch_sleep(void);   /* 1 = stopped */
+int usb_watch_wake(void);    /* sceUsbStart's code, 0 when nothing was stopped */
+int usb_mods_loaded(void);   /* the storage modules were loaded in this boot */
+
 #endif

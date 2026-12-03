@@ -8,6 +8,7 @@
 #include <pspusb.h>
 #include <pspsdk.h>
 #include <pspiofilemgr.h>
+#include <pspmodulemgr.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -329,13 +330,14 @@ static int usbdown_thread(SceSize args, void *argp) {
 	for (;;) {
 		if (sceKernelWaitSema(usbdn_req, 1, NULL) < 0) return 0;
 		usb_dev_sleep();
+		usb_watch_sleep();   /* auto connect's cable watch: the bus driver */
 		sceKernelSignalSema(usbdn_done, 1);
 	}
 	return 0;
 }
 static void pw_usb_stop(void) {
 	unsigned t0 = ms_now();
-	if (usbdn_req < 0 || usbdn_done < 0) { pw_usb_res = usb_dev_sleep(); }
+	if (usbdn_req < 0 || usbdn_done < 0) { pw_usb_res = usb_dev_sleep(); usb_watch_sleep(); }
 	else {
 		while (sceKernelPollSema(usbdn_done, 1) >= 0) {}   /* a late done from an earlier timed-out stop */
 		sceKernelSignalSema(usbdn_req, 1);
@@ -364,7 +366,7 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pw_woke_t = 0;
 			pw_switch_t = ms_now() | 1;
 			pspurp_remote_pause(1);
-			if (devlink_loaded()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
+			if (devlink_loaded() || usb_watching()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
 			/* written now, before returning (the ring and the log thread wait until after the wake) */
 			logf_("power: suspending (flags %08X, main loop at %s, usb %03X)", (unsigned)flags, main_at, sceUsbGetState());
 			log_flush_force(150, 1);
@@ -459,7 +461,7 @@ static int trace_thread(SceSize args, void *argp) {
 		if (pw_usb_new) {
 			pw_usb_new = 0;
 			int us = sceUsbGetState();
-			logf_("power: suspend: PSPLink link %s in %d ms (state %03X, %s)",
+			logf_("power: suspend: USB (PSPLink link / cable watch) %s in %d ms (state %03X, %s)",
 			      pw_usb_res < 0 ? "stop timed out, returned anyway" : "stopped", pw_usb_ms, us,
 			      (us & USB_ST_ACTIVATED) ? "NOT idle" : "idle");
 		}
@@ -2039,9 +2041,10 @@ static char usb_why[64];
 static int usb_remote;   /* this export was asked for by the PC (developer mode, "storage open" over host0:) */
 
 static void usb_auto_arm(void) {
-	/* starts the drivers (not the storage device) so the cable state can be read; a cable already in
+	/* starts the bus driver only (usb_watch_start: the storage modules wait for an actual connect) so the cable
+	 * state can be read; a cable already in
 	 * when this runs does not count: only plugging it in does */
-	if (usb_prepare() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
+	if (usb_watch_start() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
 	usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
 }
 
@@ -2258,6 +2261,7 @@ static void usb_stop_for_restart(void) {
 	logf_("usb: stopped for the restart: %s%s", b, (s & USB_ST_ACTIVATED) ? " (still active, restarting anyway)" : "");
 }
 
+static int boot_loadexec;   /* started by a LoadExec (argc > 1: a game returning, the update restart, devboot), not the XMB */
 static void usb_leave(const char *why) {
 	if (!usb_mode) return;
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Finishing\xE2\x80\xA6", "Reading the Memory Stick"); gfx_end(); }
@@ -2288,6 +2292,19 @@ static void usb_leave(const char *why) {
 		logf_("usb: PSPURP updated (%s), restarting", upd);
 		if (lib.count) state_save(&st, &lib, state_path);
 		const char *av[2] = {own_eboot, "pspurp-return=update"};
+		char err[200];
+		usb_stop_for_restart();
+		log_flush();
+		launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+		logf_("usb: restart failed: %s", err);
+		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
+		pspurp_remote_pause(0);
+	} else if (boot_loadexec && usb_mods_loaded()) {
+		/* the USB storage modules stay loaded until the next LoadExec, and in a launcher a LoadExec started (not
+		 * the XMB) the next sleep with them loaded never woke: a fresh launcher, without them */
+		logf_("usb: storage modules loaded in a LoadExec-started launcher: restarting (sleep-safe)");
+		if (lib.count) state_save(&st, &lib, state_path);
+		const char *av[2] = {own_eboot, "pspurp-return=usb"};
 		char err[200];
 		usb_stop_for_restart();
 		log_flush();
@@ -2731,6 +2748,12 @@ static int power_frame(void) {
 			}
 			done = (pw_link_t && now_ms - pw_link_t >= 1500) || dt >= 8000;
 		} else done = dt >= 1000;
+		if (done && !devlink_loaded()) {
+			int w = usb_watch_wake();
+			if (w) logf_("usb: cable watch back after the wake (bus start %08X)", (unsigned)w);
+			else if (st.usb_auto) logf_("usb: cable watch back after the wake");
+			if (st.usb_auto) usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+		}
 		if (done) {
 			pw_wake_t = pw_link_t = 0;
 			pw_hold = 0;
@@ -2749,6 +2772,28 @@ static int power_frame(void) {
 		logf_("power: switch without a sleep%s%s", b[0] ? ", PSPLink link " : "", b);
 	}
 	return pw_hold;
+}
+
+/* every boot: the modules loaded right now (user mode sees the names of user modules; kernel ones may show as
+ * ?<uid>), so an XMB start and a LoadExec start can be compared in launcher.log */
+static void log_modules(void) {
+	static SceUID ids[96];
+	int n = 0;
+	if (sceKernelGetModuleIdList(ids, sizeof ids, &n) < 0) { logf_("modules: list unavailable"); return; }
+	if (n > 96) n = 96;
+	char line[200];
+	int len = snprintf(line, sizeof line, "modules at boot (%d):", n);
+	for (int i = 0; i < n; i++) {
+		SceKernelModuleInfo mi;
+		memset(&mi, 0, sizeof mi);
+		mi.size = sizeof mi;
+		char nm[40];
+		if (sceKernelQueryModuleInfo(ids[i], &mi) >= 0) snprintf(nm, sizeof nm, " %.27s", mi.name);
+		else snprintf(nm, sizeof nm, " ?%X", (unsigned)ids[i]);
+		if (len + (int)strlen(nm) >= (int)sizeof line - 1) { logf_("%s", line); len = snprintf(line, sizeof line, "modules:"); }
+		len += snprintf(line + len, sizeof line - len, "%s", nm);
+	}
+	logf_("%s", line);
 }
 
 /* ---------------------------------------------------------------- main */
@@ -2779,6 +2824,8 @@ int main(int argc, char *argv[]) {
 	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
 	/* the brand splash on a cold start and on the restart after an update, not on a return from a game */
 	int cold_boot = !ret_tag || !strcmp(ret_tag, "update");
+	boot_loadexec = argc > 1;
+	log_modules();
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
@@ -2823,7 +2870,7 @@ int main(int argc, char *argv[]) {
 		}
 	}
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
-	if (st.usb_auto) usb_auto_arm();
+	if (st.usb_auto) { usb_auto_arm(); logf_("usb: auto connect armed (bus only, cable %d, state %03X)", usb_auto_cable, usb_state()); }
 	if (dev_on) logf_("boot: after dev start + usb auto (%s)", st.usb_auto ? "auto on" : "auto off");
 	unsigned boot_frames = 0;
 
