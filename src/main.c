@@ -294,9 +294,11 @@ static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 
 /* ---------------------------------------------------------------- HOME */
 /* HOME -> "Quit game? Yes" always leaves to the XMB, like any PSP game: the players do the same (they write
  * lastrun.log and call sceKernelExitGame, they never chain-load us on HOME), so every exit request is honoured. */
+static void pw_cb_release(void);
 static int exit_callback(int a, int b, void *c) {
 	exit_requested = 1;
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
+	pw_cb_release();
 	sceKernelExitGame();
 	return 0;
 }
@@ -377,14 +379,32 @@ static int power_cb(int unknown, int flags, void *arg) {
 	}
 	return 0;
 }
+static int pw_slot = -1;   /* the power callback's slot: released before every LoadExec / exit */
+static void pw_cb_register(void) {
+	if (pw_cb_uid < 0 || pw_slot >= 0) return;
+	int r = scePowerRegisterCallback(-1, pw_cb_uid);
+	pw_slot = r;   /* slot -1: the slot it took */
+	for (int slot = 15; r < 0 && slot >= 0; slot--) { r = scePowerRegisterCallback(slot, pw_cb_uid); pw_slot = slot; }
+	if (r < 0) pw_slot = -1;
+	pw_cb_code = r;
+}
+static void pw_cb_release(void) {
+	if (pw_slot >= 0) scePowerUnregisterCallback(pw_slot);
+	pw_slot = -1;
+}
+/* every chain-load goes through here: no callback of ours stays registered across the LoadExec */
+static int launch_exec(const char *dir, const char *eboot, const char *const *argv, int argc, char *err, int errlen) {
+	pw_cb_release();
+	int r = launch_eboot(dir, eboot, argv, argc, err, errlen);
+	pw_cb_register();   /* still here: the launch failed */
+	return r;
+}
 static int callback_thread(SceSize args, void *argp) {
 	int cbid = sceKernelCreateCallback("pspurp exit", exit_callback, NULL);
 	sceKernelRegisterExitCallback(cbid);
 	pw_cb_uid = sceKernelCreateCallback("pspurp power", power_cb, NULL);
 	/* slot -1 ("any free") returned 0x80000004 in a game on 6.60 PRO (menu plugin): then slots 15..0 */
-	int r = pw_cb_uid >= 0 ? scePowerRegisterCallback(-1, pw_cb_uid) : pw_cb_uid;
-	for (int slot = 15; pw_cb_uid >= 0 && r < 0 && slot >= 0; slot--) r = scePowerRegisterCallback(slot, pw_cb_uid);
-	pw_cb_code = r;
+	pw_cb_register();
 	sceKernelSleepThreadCB();
 	return 0;
 }
@@ -1963,7 +1983,7 @@ static void do_launch(void) {
 	logf_("launch %s: %s argv0=%s arg1=%s return=%s", g->id, g->eboot, argv[0], g->nargs ? g->args[0] : "-", own_eboot);
 	log_flush();   /* before LoadExec: nothing after this point runs on success */
 	char err[300];
-	launch_eboot(own_dir, g->eboot, argv, argc, err, sizeof err);
+	launch_exec(own_dir, g->eboot, argv, argc, err, sizeof err);
 	/* only here on failure */
 	if (sfx_init() == 0) sfx_enable(st.sounds);
 	starting = 0;
@@ -2000,7 +2020,7 @@ static void start_installer(const StagedItem *it) {
 		snprintf(howto_why, sizeof howto_why, "(The updater start failed: error %08X.)", (unsigned)r);
 	} else {
 		log_flush();
-		launch_eboot(own_dir, it->eboot, (const char *const[]){it->eboot}, 1, err, sizeof err);
+		launch_exec(own_dir, it->eboot, (const char *const[]){it->eboot}, 1, err, sizeof err);
 		logf_("installer failed: %s", err);
 		snprintf(howto_why, sizeof howto_why, "(It did not start from the launcher.)");
 	}
@@ -2271,7 +2291,7 @@ static void usb_leave(const char *why) {
 		char err[200];
 		usb_stop_for_restart();
 		log_flush();
-		launch_eboot(own_dir, own_eboot, av, 2, err, sizeof err);
+		launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
 		logf_("usb: restart failed: %s", err);
 		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
 		pspurp_remote_pause(0);
@@ -2786,7 +2806,7 @@ int main(int argc, char *argv[]) {
 			char err[200];
 			usb_stop_for_restart();
 			log_flush();
-			launch_eboot(own_dir, own_eboot, av, 2, err, sizeof err);
+			launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
 			logf_("usb: restart failed: %s", err);
 			pspurp_remote_pause(0);
 		}
@@ -2931,6 +2951,7 @@ int main(int argc, char *argv[]) {
 	log_flush();
 	covers_shutdown();
 	gfx_term();
+	pw_cb_release();
 	sceKernelExitGame();
 	return 0;
 }
