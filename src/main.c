@@ -2033,6 +2033,7 @@ static void usb_auto_arm(void) {
  * launcher moves them into place itself and restarts if its EBOOT changed. */
 #define USB_SESSION "ms0:/PSP/PSPURP/usb_session.txt"
 #define USB_PENDING "ms0:/PSP/PSPURP/pending"
+#define REMOTE_SEQ "ms0:/PSP/PSPURP/remote_seq.txt"   /* developer mode: last "storage open" seq handled */
 
 static int usb_session_write(void) {
 	sceIoMkdir("ms0:/PSP/PSPURP", 0777);
@@ -2059,6 +2060,24 @@ static int move_file(const char *src, const char *dst) {
 	if (n < 0) r = n;
 	if (r >= 0) sceIoRemove(src);
 	return r;
+}
+
+/* 1 when both files exist with the same size and bytes */
+static int same_file(const char *a, const char *b) {
+	SceIoStat sa, sb;
+	if (sceIoGetstat(a, &sa) < 0 || sceIoGetstat(b, &sb) < 0 || sa.st_size != sb.st_size) return 0;
+	SceUID fa = sceIoOpen(a, PSP_O_RDONLY, 0), fb = sceIoOpen(b, PSP_O_RDONLY, 0);
+	int same = fa >= 0 && fb >= 0;
+	static char ba[16384], bb[16384];
+	while (same) {
+		int na = sceIoRead(fa, ba, sizeof ba), nb = sceIoRead(fb, bb, sizeof bb);
+		if (na != nb || na < 0) same = 0;
+		else if (na == 0) break;
+		else if (memcmp(ba, bb, na)) same = 0;
+	}
+	if (fa >= 0) sceIoClose(fa);
+	if (fb >= 0) sceIoClose(fb);
+	return same;
 }
 
 /* ---- PSPURP itself updated during the export? ----
@@ -2125,6 +2144,11 @@ static int usb_apply_pending_why(char *why, int wn) {
 			snprintf(src, sizeof src, USB_PENDING "/%s", names[i]);
 			snprintf(dst, sizeof dst, "%s/%s", own_dir, names[i]);
 			int eb = !strcasecmp(names[i], "EBOOT.PBP");
+			if (eb && same_file(src, dst)) {   /* the running launcher again: nothing to restart for */
+				sceIoRemove(src);
+				logf_("usb: pending %s is the running launcher, dropped", names[i]);
+				continue;
+			}
 			if (eb) {   /* the running one is kept as EBOOT.PBP.old (renamed, its clusters untouched) */
 				snprintf(old, sizeof old, "%s.old", dst);
 				sceIoRemove(old);
@@ -2354,6 +2378,11 @@ static void dev_start(int from_combo) {
 	        d2.battery_charging, usb_state_raw()); }
 	pspurp_remote_set_game("launcher", "launcher");
 	pspurp_remote_set_log(owner_log_line);
+	{   /* the last "storage open" acted on (any boot): a line left in host0:/pspurp-input is not run again */
+		FILE *f = fopen(REMOTE_SEQ, "r");
+		unsigned q;
+		if (f) { if (fscanf(f, "%u", &q) == 1) pspurp_remote_storage_seen(q); fclose(f); }
+	}
 	pspurp_remote_start(0);
 	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
 	logf_("dev: sleep: power callback %08X, no power lock (the link stops in the suspend callback)", (unsigned)pw_cb_code);
@@ -2410,7 +2439,10 @@ static void dev_launch(void) {
  * stopped for the export and started again when the PC ejects the stick (usb_connect / usb_disconnect). */
 static void dev_storage(void) {
 	if (!pspurp_remote_storage()) return;
-	logf_("dev: storage requested by the PC");
+	unsigned q = pspurp_remote_storage_seq();
+	logf_("dev: storage requested by the PC (seq %u)", q);
+	FILE *f = fopen(REMOTE_SEQ, "w");   /* handled: a launcher started later ignores this line */
+	if (f) { fprintf(f, "%u\n", q); fclose(f); }
 	if (panel) panel = panel_closing = 0;
 	usb_remote = 1;
 	usb_enter("pc request");

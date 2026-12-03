@@ -258,6 +258,8 @@ int pspurp_remote_storage(void) {
 	storage_pending = 0;
 	return 1;
 }
+unsigned pspurp_remote_storage_seq(void) { return last_seq[2]; }
+void pspurp_remote_storage_seen(unsigned seq) { last_seq[2] = seq; }
 
 int pspurp_remote_launch(char *id, int len) {
 	if (!launch_pending) return 0;

@@ -22,6 +22,10 @@ unsigned pspurp_remote_buttons(void);
 int pspurp_remote_launch(char *id, int len);
 /* a pending "storage open" command (once), else 0: only the launcher acts on it */
 int pspurp_remote_storage(void);
+/* the seq of the last "storage open" read; _seen marks one as handled already (call before start: the launcher
+ * keeps the last one it acted on across boots, so a command left in host0:/pspurp-input is not run again) */
+unsigned pspurp_remote_storage_seq(void);
+void pspurp_remote_storage_seen(unsigned seq);
 /* extra "key=value" words appended to host0:/pspurp-status (e.g. "battery=87"); "" = none */
 void pspurp_remote_set_extra(const char *kv);
 /* 1 while the poller runs (developer mode with dev.txt) */
