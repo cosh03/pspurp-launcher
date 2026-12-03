@@ -765,9 +765,9 @@ static void draw_wordmark(float alpha) {
 	uint32_t c = HEX(0xFFFFFF, (int)(255 * alpha));
 	Texture *lt = logo_tex(&t, &st, logo_phoenix32, logo_phoenix32_pal, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H);
 	if (lt) gfx_tex(lt, 10, 8, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H, c, 0);
-	/* brand pixel wordmark (lockup.py wordmark(), 61x14) at 2x, centred on the phoenix */
+	/* brand pixel wordmark, 13 px letters (tools/mkicons.py), 1:1, centred on the phoenix (bar 0..46) */
 	Texture *wt = logo_tex(&w, &sw, logo_wordmark, logo_wordmark_pal, LOGO_WORDMARK_W, LOGO_WORDMARK_H);
-	if (wt) gfx_tex(wt, 48, 24 - LOGO_WORDMARK_H, 2 * LOGO_WORDMARK_W, 2 * LOGO_WORDMARK_H, c, 0);
+	if (wt) gfx_tex(wt, 47, 24 - LOGO_WORDMARK_H / 2, LOGO_WORDMARK_W, LOGO_WORDMARK_H, c, 0);
 }
 
 /* cold-boot splash: the stacked lockup at 2x on the brand background (#0b0a12), alpha 0..1 */
