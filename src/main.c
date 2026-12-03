@@ -2880,8 +2880,27 @@ static void card_id_read(void) {
 	snprintf(card_id, sizeof card_id, "%s", l[0] ? l : "-");
 	hello_dirty = 1;
 }
+/* the Memory Stick's free / total space as the PSP's FAT driver counts it, read fresh. That count is only as good
+ * as the FSInfo sector it started from at the mount (the PSP never rewrites FSInfo) and drifted to 0 on the owner's
+ * card while about 500 MB were free (2026-12-03): 0 is reported as -1 = unknown (the PC knows better from its scan) */
+static void card_space(long *free_mb, long *total_mb, unsigned *free_cl, unsigned *cl_kb) {
+	struct { unsigned max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } info;
+	void *p = &info;
+	memset(&info, 0, sizeof info);
+	*free_mb = *total_mb = -1;
+	*free_cl = *cl_kb = 0;
+	if (sceIoDevctl("ms0:", 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
+	double cl = (double)info.sector_size * info.sectors_per_cluster;
+	*cl_kb = (unsigned)(cl / 1024);
+	*free_cl = info.free_clusters;
+	*total_mb = (long)(info.max_clusters * cl / (1024.0 * 1024));
+	*free_mb = info.free_clusters ? (long)(info.free_clusters * cl / (1024.0 * 1024)) : -1;
+}
 static int hello_text(char *b, int n) {
 	int bat = scePowerGetBatteryLifePercent(), chg = scePowerIsBatteryCharging() == 1, ac = scePowerIsPowerOnline() == 1;
+	long fmb, tmb;
+	unsigned fcl, clkb;
+	card_space(&fmb, &tmb, &fcl, &clkb);
 	unsigned v = devlink_version();
 	char lv[16] = "-";   /* user mode can't always query a kernel module's info */
 	if (v) snprintf(lv, sizeof lv, "%u.%u", v >> 8, v & 255);
@@ -2890,10 +2909,10 @@ static int hello_text(char *b, int n) {
 	jr_unlock();
 	return snprintf(b, n,
 	                "pspurp-hello=1\ncard_id=%s\nlauncher=%s\nlink=%s\nlink_mode=%s\nrunning=launcher\ngame=-\n"
-	                "card_free_mb=%.0f\ncard_total_mb=%.0f\nbattery=%d\ncharging=%d\nac=%d\n"
+	                "card_free_mb=%ld\ncard_total_mb=%ld\ncard_free_clusters=%u\ncard_cluster_kb=%u\nbattery=%d\ncharging=%d\nac=%d\n"
 	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\ntz_offset_min=%d\ndst=%d\nclock_sync=%d\nmodel=%s\ndev=%d\n",
 	                card_id, PSPURP_VERSION, lv, devlink_dev_mode() ? "dev" : "user",
-	                dev.ms_free_mb, dev.ms_total_mb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
+	                fmb, tmb, fcl, clkb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
 	                sys_tz(), sys_dst(), st.clock_sync, device_model_name(dev.model), dev_on);
 }
 static void link_hook(void) {
