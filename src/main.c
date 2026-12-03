@@ -533,6 +533,9 @@ static int filter_count(int f) {
 
 static Game *cur_game(void) { return nview ? &lib.games[view[sel]] : NULL; }
 /* PC link + change journal (defined further down) */
+static volatile int link_failed;  /* the link did not load / start: not retried until a USB session or a restart */
+static char link_err[160];
+static int link_fb_armed = 1;     /* USB storage fallback allowed (once per plug-in; not right after a USB restart) */
 static int jr_append(const char *type, const char *fields);
 static void jr_state(int force);
 static void run_begin(const Game *g);
@@ -2449,6 +2452,9 @@ static void usb_leave(const char *why) {
 	logf_("library %d after USB: %d games, last=%s", lib_status, lib.count, st.last);
 	jr_acks(0);   /* a journal.ack the PC wrote to the stick */
 	card_id_read();
+	/* no link (it had failed): the PC may have put it back during the session: try again, no second storage
+	 * fallback until the cable was out */
+	if (!devlink_loaded() && link_failed) { link_failed = 0; link_fb_armed = 0; logf_("link: retry after the USB session"); }
 	sync_check();
 }
 
@@ -2532,7 +2538,7 @@ static void dev_start(int from_combo) {
 	if (usb_mode) return;
 	if (devlink_loaded() && !devlink_dev_mode()) { self_restart("pspurp-return=dev", "developer mode on, the everyday link is loaded"); return; }
 	int r = devlink_load(dir, err, sizeof err);
-	if (r < 0) { logf_("dev: %s", err); show_toast(err); return; }
+	if (r < 0) { logf_("dev: %s", err); show_toast(err); link_failed = 1; snprintf(link_err, sizeof link_err, "%s", err); return; }
 	logf_("dev: %s loaded from %s%s", devlink_name(), dir, devlink_resident() ? " (already running)" : "");
 	if (boot_usb_reset && devlink_resident() && !(usb_state_raw() & USB_ST_ACTIVATED)) {
 		/* PSPLink did not start fresh, so it will not bring its link up itself after the boot reset */
@@ -2656,12 +2662,10 @@ static void dev_battery(void) {
 static SceUID jr_mtx = -1;
 static char *jr_work;
 static volatile unsigned jr_changes;            /* bumps with every journal change (the poller copies it) */
-static volatile int hello_dirty = 1, link_host_ok, link_hook_busy, link_failed;
+static volatile int hello_dirty = 1, link_host_ok, link_hook_busy;
 static volatile unsigned link_host_t;
 static int link_mark_on = -1;
-static char link_err[160];
 static int link_cable;          /* the cable, as the watch last saw it */
-static int link_fb_armed = 1;   /* USB storage fallback allowed (once per plug-in; not right after a USB restart) */
 static void jr_lock(void) { if (jr_mtx >= 0) sceKernelWaitSema(jr_mtx, 1, NULL); }
 static void jr_unlock(void) { if (jr_mtx >= 0) sceKernelSignalSema(jr_mtx, 1); }
 static int jr_append(const char *type, const char *fields) {
@@ -2987,13 +2991,13 @@ static void link_start(const char *why) {
  * restart that follows its eject, not again until the cable was out) */
 static void link_watch(int held) {
 	static unsigned t;
-	if (!st.link_auto || dev_on || devlink_loaded() || usb_mode || held || starting) return;
+	if (!st.link_auto || devlink_loaded() || usb_mode || held || starting) return;
 	if (now_ms - t < 250) return;
 	t = now_ms;
 	if (!usb_watching() && !usb_prepared()) return;
 	link_cable = (usb_state() & USB_ST_CABLE) != 0;
 	if (!link_cable) { link_fb_armed = 1; return; }
-	if (!link_failed) link_start("cable in");
+	if (!link_failed) { if (dev_on) dev_start(0); else link_start("cable in"); }
 	if (link_failed && link_fb_armed && !panel) {
 		link_fb_armed = 0;
 		logf_("link: load failed %s -> usb storage", link_err);
@@ -3428,7 +3432,8 @@ int main(int argc, char *argv[]) {
 	/* the restart after a USB session (or its update): no storage fallback until the cable was out */
 	if (ret_tag && (!strcmp(ret_tag, "usb") || !strcmp(ret_tag, "update"))) link_fb_armed = 0;
 	self_snapshot();   /* the plugin files as they are: a sync over the link that changes them restarts us */
-	if (st.link_auto && !dev_on) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
+	/* the cable watch: loads the link (user mode) or, in developer mode, notices a link that failed to start */
+	if (st.link_auto && !devlink_loaded()) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
 	if (dev_on) logf_("boot: after dev start (link when the cable is in: %s)", st.link_auto ? "on" : "off");
 	unsigned boot_frames = 0;
 
@@ -3545,7 +3550,7 @@ int main(int argc, char *argv[]) {
 		if (panel) draw_panel();
 		draw_toast();
 		if (devlink_loaded() && (dev_on || link_connected())) draw_link_badge();
-		else if (link_failed && link_cable && st.link_auto && !dev_on) draw_nolink_badge();
+		else if (link_failed && link_cable && st.link_auto) draw_nolink_badge();
 		unsigned bt = now_ms - boot_t0;
 		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
 		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
