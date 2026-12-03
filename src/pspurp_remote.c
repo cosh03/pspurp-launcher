@@ -10,6 +10,7 @@
  *     <seq> launch <game id>
  *     <seq> storage open          (the launcher: switch the link to USB storage; see pspurp_remote_storage)
  *     <seq> journal ack <n>       (the launcher: the PC has journal entries up to n; see pspurp_journal.h)
+ *     <seq> pending apply         (the launcher: move PSP/PSPURP/pending/ into place, restart if it updated itself)
  * The launcher also runs it without dev.txt for the everyday link (pspurp_remote_start_link): then only
  * storage / journal commands count.
  * A seq not seen before starts the command; a press lasts <ms> from when the PSP first read it.
@@ -38,7 +39,8 @@ static volatile int started, active, paused;
 static volatile unsigned r_mask;
 static volatile int r_lx = -1, r_ly = -1;
 static volatile unsigned long long r_until;
-static unsigned last_seq[4] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};   /* press, launch, storage, journal */
+static unsigned last_seq[5] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};   /* press, launch, storage, journal, pending */
+static volatile int pending_apply;
 static volatile int link_user = 0;     /* started by pspurp_remote_start_link without the developer extras */
 static volatile unsigned journal_ack;
 static void (*link_hook)(void);
@@ -102,6 +104,13 @@ static void parse_line(const char *p) {
 		last_seq[3] = seq;
 		p = word(p, w, sizeof w);
 		if (streq(w, "ack")) { word(p, w, sizeof w); journal_ack = (unsigned)num(w, 10); }
+		return;
+	}
+	if (streq(w, "pending")) {
+		if (seq == last_seq[4]) return;
+		last_seq[4] = seq;
+		word(p, w, sizeof w);
+		if (streq(w, "apply")) pending_apply = 1;
 		return;
 	}
 	if (link_user && !streq(w, "storage")) return;   /* the everyday link: no remote buttons / launches */
@@ -245,6 +254,7 @@ int pspurp_remote_start_link(int dev, void (*hook)(void)) {
 	active = 1;
 	return 1;
 }
+int pspurp_remote_pending_apply(void) { int a = pending_apply; pending_apply = 0; return a; }
 unsigned pspurp_remote_journal_ack(void) { unsigned a = journal_ack; journal_ack = 0; return a; }
 
 int pspurp_remote_active(void) { return active; }

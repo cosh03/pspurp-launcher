@@ -32,6 +32,8 @@ void pspurp_remote_set_extra(const char *kv);
  * "journal ack" only (no remote buttons / launches unless dev); calls hook (on the poller thread) every pass
  * while host0: is up, for the hello / journal copies. dev = 1 also takes press / launch. */
 int pspurp_remote_start_link(int dev, void (*hook)(void));
+/* a pending "<seq> pending apply" (once): 1, else 0 */
+int pspurp_remote_pending_apply(void);
 /* a pending "<seq> journal ack <n>" (once): n, else 0 */
 unsigned pspurp_remote_journal_ack(void);
 /* 1 while the poller runs (developer mode with dev.txt) */

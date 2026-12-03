@@ -534,6 +534,7 @@ static void remote_seq_restore(void);
 static void self_restart(const char *tag, const char *why);
 static void jr_acks(unsigned remote_ack);
 static void hello_changed(void);
+static void card_id_read(void);
 
 static void set_selection(int s, unsigned dur) {
 	if (s < 0) s = 0;
@@ -2435,7 +2436,7 @@ static void usb_leave(const char *why) {
 	save_checked_for = -1;
 	logf_("library %d after USB: %d games, last=%s", lib_status, lib.count, st.last);
 	jr_acks(0);   /* a journal.ack the PC wrote to the stick */
-	hello_changed();
+	card_id_read();
 	sync_check();
 }
 
@@ -2722,7 +2723,11 @@ static void run_begin(const Game *g) {
 	sceIoMkdir("ms0:/PSP/PSPURP", 0777);
 	FILE *f = fopen(RUN_PATH, "w");
 	if (!f) { logf_("journal: run.txt not written"); return; }
-	fprintf(f, "game=%s\nstart=%u\nsys=%u\nhint=%s\ngamedir=%s\n", g->id, pj_unix_now(), ms_now(), g->saves_hint, gd);
+	ScePspDateTime lt;
+	char sl[16] = "0";
+	if (sceRtcGetCurrentClockLocalTime(&lt) >= 0)
+		snprintf(sl, sizeof sl, "%04d%02d%02d%02d%02d%02d", lt.year, lt.month, lt.day, lt.hour, lt.minute, lt.second);
+	fprintf(f, "game=%s\nstart=%u\nstart_local=%s\nsys=%u\nhint=%s\ngamedir=%s\n", g->id, pj_unix_now(), sl, ms_now(), g->saves_hint, gd);
 	for (int i = 0; i < n; i++) fprintf(f, "f %u %s %s\n", snap_a[i].size, snap_a[i].mtime, snap_a[i].path);
 	fclose(f);
 	sceIoSync("ms0:", 0);
@@ -2732,7 +2737,7 @@ static void run_begin(const Game *g) {
 static void run_end(const char *ret_tag) {
 	FILE *f = fopen(RUN_PATH, "r");
 	if (!f) return;
-	char line[400], id[48] = "", hint[256] = "", gd[300] = "";
+	char line[400], id[48] = "", hint[256] = "", gd[300] = "", start_local[16] = "";
 	unsigned start = 0, sys = 0;
 	int na = 0;
 	while (fgets(line, sizeof line, f)) {
@@ -2740,6 +2745,7 @@ static void run_end(const char *ret_tag) {
 		if (!strncmp(line, "game=", 5)) snprintf(id, sizeof id, "%s", line + 5);
 		else if (!strncmp(line, "start=", 6)) start = strtoul(line + 6, NULL, 10);
 		else if (!strncmp(line, "sys=", 4)) sys = strtoul(line + 4, NULL, 10);
+		else if (!strncmp(line, "start_local=", 12)) snprintf(start_local, sizeof start_local, "%.14s", line + 12);
 		else if (!strncmp(line, "hint=", 5)) snprintf(hint, sizeof hint, "%s", line + 5);
 		else if (!strncmp(line, "gamedir=", 8)) snprintf(gd, sizeof gd, "%s", line + 8);
 		else if (line[0] == 'f' && line[1] == ' ' && na < SNAP_MAX) {
@@ -2801,7 +2807,7 @@ static void run_end(const char *ret_tag) {
 			char t[16];
 			snprintf(t, sizeof t, "%04d%02d%02d%02d%02d%02d", s.sce_st_mtime.year, s.sce_st_mtime.month, s.sce_st_mtime.day,
 			         s.sce_st_mtime.hour, s.sce_st_mtime.minute, s.sce_st_mtime.second);
-			pj_kv(fl, sizeof fl, "end_local", t);
+			if (strcmp(t, start_local) >= 0) pj_kv(fl, sizeof fl, "end_local", t);   /* this session's log, not an older one */
 		}
 		pj_kv(fl, sizeof fl, "how", "xmb");
 	}
@@ -2839,6 +2845,16 @@ static void jr_state(int force) {
 }
 
 /* --- hello + journal copy (remote poller thread) --- */
+/* PSP/PSPURP/card-id.txt (the PC app writes it on first contact): read at start and after USB / pending */
+static char card_id[64] = "-";
+static void card_id_read(void) {
+	FILE *f = fopen("ms0:/PSP/PSPURP/card-id.txt", "r");
+	char l[64] = "";
+	if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
+	l[strcspn(l, "\r\n \t")] = 0;
+	snprintf(card_id, sizeof card_id, "%s", l[0] ? l : "-");
+	hello_dirty = 1;
+}
 static int hello_text(char *b, int n) {
 	int bat = scePowerGetBatteryLifePercent(), chg = scePowerIsBatteryCharging() == 1, ac = scePowerIsPowerOnline() == 1;
 	unsigned v = devlink_version();
@@ -2846,10 +2862,10 @@ static int hello_text(char *b, int n) {
 	unsigned head = pj_head(), base = pj_base(), id = pj_id();
 	jr_unlock();
 	return snprintf(b, n,
-	                "pspurp-hello=1\nlauncher=%s\nlink=%u.%u\nlink_mode=%s\nrunning=launcher\ngame=-\n"
+	                "pspurp-hello=1\ncard_id=%s\nlauncher=%s\nlink=%u.%u\nlink_mode=%s\nrunning=launcher\ngame=-\n"
 	                "card_free_mb=%.0f\ncard_total_mb=%.0f\nbattery=%d\ncharging=%d\nac=%d\n"
 	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\nmodel=%s\ndev=%d\n",
-	                PSPURP_VERSION, v >> 8, v & 255, devlink_dev_mode() ? "dev" : "user",
+	                card_id, PSPURP_VERSION, v >> 8, v & 255, devlink_dev_mode() ? "dev" : "user",
 	                dev.ms_free_mb, dev.ms_total_mb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
 	                device_model_name(dev.model), dev_on);
 }
@@ -2873,11 +2889,10 @@ static void link_hook(void) {
 		}
 		hello_t = t;
 	}
-	if (link_host_ok && pushed_changes != jr_changes && jr_work) {
+	if (link_host_ok && pushed_changes != jr_changes) {
 		unsigned c = jr_changes;
-		jr_lock();
-		int r = pj_copy_to("host0:/pspurp-journal", jr_work, JR_WORK);
-		jr_unlock();
+		static char cbuf[4096];   /* own buffer: jr_work belongs to the acks (main thread) */
+		int r = pj_copy_locked("host0:/pspurp-journal", cbuf, sizeof cbuf, jr_lock, jr_unlock);
 		if (r >= 0) pushed_changes = c;
 		dbg_("link: journal copied to host0: (%d)", r);
 	}
@@ -2886,7 +2901,7 @@ static void link_hook(void) {
 static void link_hook_wait(void) { for (int i = 0; i < 100 && link_hook_busy; i++) sceKernelDelayThread(10000); }
 
 /* acks: the PC's "journal ack <n>" (host0:) or journal.ack on the card */
-static void hello_changed(void) { hello_dirty = 1; }
+static void hello_changed(void) { card_id_read(); }
 static void jr_acks(unsigned a) {
 	unsigned f = 0;
 	if (!jr_work || usb_mode || log_block) return;
@@ -2907,6 +2922,7 @@ static void journal_boot(const char *ret_tag) {
 	if (jr_work) { int r = pj_trim(JR_MAX, jr_work, JR_WORK); if (r) logf_("journal: over %d KB without an ack: trimmed (%d kept)", JR_MAX / 1024, r); }
 	run_end(ret_tag);
 	jr_state(0);   /* baseline */
+	card_id_read();
 	logf_("journal: id %u head %u base %u", pj_id(), pj_head(), pj_base());
 }
 
@@ -3359,6 +3375,7 @@ int main(int argc, char *argv[]) {
 	}
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	journal_boot(ret_tag);
+	self_snapshot();   /* the plugin files as they are: a sync over the link that changes them restarts us */
 	if (st.link_auto && !dev_on) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
 	if (dev_on) logf_("boot: after dev start (link when the cable is in: %s)", st.link_auto ? "on" : "off");
 	unsigned boot_frames = 0;
@@ -3403,6 +3420,17 @@ int main(int argc, char *argv[]) {
 			unsigned a = pspurp_remote_journal_ack();
 			if (a || (link_connected() && now_ms - t_ack >= 5000)) { t_ack = now_ms; jr_acks(a); }
 			if (now_ms - t_st >= 500) { t_st = now_ms; jr_state(0); }
+			/* "pending apply" from the PC after a sync over the link: the files for PSP/GAME/PSPURP/ it put in
+			 * PSP/PSPURP/pending/ go into place now (as after a USB session); a new launcher / plugin = restart */
+			if (pspurp_remote_pending_apply()) {
+				char upd[160] = "";
+				int k = usb_apply_pending_why(upd, sizeof upd);
+				k += self_changed(upd, sizeof upd);
+				logf_("link: pending apply: %s", k ? upd : "nothing of PSPURP's own");
+				card_id_read();
+				if (k) self_restart("pspurp-return=update", "PSPURP updated over the link");
+				else { covers_shutdown(); load_library(); covers_init(&lib, lib_dir); refresh_device(); save_checked_for = -1; }
+			}
 		}
 		/* System / confirm screens: battery and charger live, not as they were when the screen opened */
 		if ((panel == P_SYSTEM || panel == P_CONFIRM) && now_ms - power_t0 >= 500) {
