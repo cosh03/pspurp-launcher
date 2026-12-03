@@ -143,6 +143,35 @@ int main(void) {
 	      "input_player1_btn_r = \"15\"\ninput_player1_btn_start = \"3\"\ninput_player1_btn_select = \"-1\"\n"
 	      "input_player1_analog_dpad_mode = \"0\"\n"));
 
+	/* TIC-80: seen lines as whole actions (the TIC-80 player), used actions (app detection) listed next, marked */
+	pspurp_controls_clear(&c);
+	CHECK(pspurp_controls_load(&c, "/nonexistent-game", "tic80") == 0);
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "tic80");
+	strcpy(e.actions, "tic:up\tUp\ntic:a\tA\ntic:b\tB\nkey:z\tZ key\nkey:w\tW key\nmouse:1\tLeft click\n");
+	e.has_actions_file = 1;
+	ce_set_seen(&e, "# PSPURP\ntic:a\nMouse:1\nj\n");
+	ce_set_used(&e, "# PSPURP: actions the game reads\ntic:b\nmouse:1\nkey:w\ntic:b\nthis-line-is-far-too-long-to-keep\n");
+	ce_init(&e, &c);
+	CHECK(e.n_used_raw == 3 && e.n_seen_raw == 3 && e.n_seen == 2);    /* tic:a is on Cross: not "seen" */
+	ce_seen_text(&e, 0, out, sizeof out);
+	CHECK(!strcmp(out, "Left click"));
+	ce_key(&e, CROSS);                              /* Cross's list: Nothing, mouse:1 j (seen), tic:b key:w (used), rest */
+	int tag;
+	CHECK(e.list == CE_LIST_PICK && e.list_n == 1 + 2 + 2 + 3);
+	CHECK(ce_list_row(&e, 1, out, sizeof out, &cur, &tag) && tag == CE_TAG_SEEN && !strcmp(out, "Left click"));
+	CHECK(ce_list_row(&e, 3, out, sizeof out, &cur, &tag) && tag == CE_TAG_USED && !strcmp(out, "B"));
+	CHECK(ce_list_row(&e, 4, out, sizeof out, &cur, &tag) && tag == CE_TAG_USED && !strcmp(out, "W key"));
+	CHECK(ce_list_row(&e, 5, out, sizeof out, &cur, &tag) && tag == CE_TAG_NONE && !strcmp(out, "Up"));
+	CHECK(ce_list_row(&e, 6, out, sizeof out, &cur, &tag) && cur && !strcmp(out, "A"));
+	CHECK(e.list_sel == 6);                         /* starts on tic:a; up to the used tic:b */
+	ce_key(&e, UP); ce_key(&e, UP); ce_key(&e, UP);
+	CHECK(e.list_sel == 3);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.act[PCTL_CROSS], "tic:b"));
+	ce_key(&e, CROSS);                              /* tic:a now unsent: seen again, first */
+	CHECK(e.n_seen == 3 && ce_list_row(&e, 1, out, sizeof out, &cur, &tag) && tag == CE_TAG_SEEN && !strcmp(out, "A"));
+
 	printf(fails ? "ctl_edit tests: %d FAILED\n" : "ctl_edit tests: all passed\n", fails);
 	return fails != 0;
 }

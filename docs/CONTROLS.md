@@ -79,7 +79,8 @@ The HOME menu's Controls page edits the running game's controls. Files it reads 
 | `ms0:/PSP/PSPURP/controls/actions-<engine>.txt` | the actions a button can take for that engine, one per line: `<action>` TAB `<label>` (`#` comments), in the app editor's order |
 | `games/<id>/controls-auto.cfg` | the game's detected "Auto" mapping (controls.cfg format), only when detection found something |
 | `games/<id>/controls-rmp.txt` | RetroArch games: the card paths (relative to the card root) of the game's `.rmp` remap files, one per line |
-| `games/<id>/controls-seen.txt` | LÖVE: keys the game polled that no button sends (written by the player) |
+| `games/<id>/controls-seen.txt` | what the game polled while playing (written by the player): LÖVE writes key names that no button sends (`j`), TIC-80 whole actions (`tic:a`, `key:w`, `mouse:1`); a bare name is a key. Listed first in the pickers ("IN PLAY") when no button sends it |
+| `games/<id>/controls-used.txt` | the actions the app's detection says the game reads, one per line (`#` comments, at most 24 lines of at most 24 characters); listed next in the pickers ("GAME USES") |
 
 It writes `controls.cfg` (and for RetroArch the `.rmp` files, applied at the next launch) with
 `pspurp_controls_write_file` (`.new` + remove + rename; a reader that finds only `controls.cfg.new` uses it), and
@@ -100,7 +101,7 @@ The editor model (state, the actions / seen / auto / rmp file parsing, key handl
 `src/pspurp_ctl_edit.{c,h}` (canonical here; identical copy in pspurp-menu/src, no libc, no big stack buffers);
 each program draws it in its own style. Host tests: `tests/controls/test_ctl_edit.c` (`make -C tests/controls`).
 
-The launcher reads `presets.cfg`, `actions-<engine>.txt`, `controls-auto.cfg`, `controls-seen.txt` and
-`controls-rmp.txt` when the page opens and writes `controls.cfg` (if anything changed), `presets.cfg` (if a preset
+The launcher reads `presets.cfg`, `actions-<engine>.txt`, `controls-auto.cfg`, `controls-seen.txt`,
+`controls-used.txt` and `controls-rmp.txt` when the page opens and writes `controls.cfg` (if anything changed), `presets.cfg` (if a preset
 was saved) and the RetroArch `.rmp` files once each with `pspurp_controls_write_file` when the page closes (Circle,
 Square, Triangle, or any other panel change). No signal: no game runs. launcher.log: "controls: wrote ...".

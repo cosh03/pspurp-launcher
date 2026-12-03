@@ -1453,15 +1453,17 @@ static void open_controls(const Game *g) {
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_auto(e, e->out);
 	snprintf(p, sizeof p, "%s/controls-seen.txt", det_dir);
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_seen(e, e->out);
+	snprintf(p, sizeof p, "%s/controls-used.txt", det_dir);
+	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_used(e, e->out);
 	if (!strcasecmp(e->engine, "retro")) {
 		snprintf(p, sizeof p, "%s/controls-rmp.txt", det_dir);
 		if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_rmp(e, e->out);
 	}
 	e->out[0] = 0;
 	ce_init(e, &det_c);
-	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, seen %d, rmp %d", g->id,
+	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, seen %d, used %d, rmp %d", g->id,
 	      own ? "controls.cfg" : "default", det_c.preset[0] ? det_c.preset : "-", e->engine, e->n_act,
-	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->n_seen, e->n_rmp);
+	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->n_seen, e->n_used_raw, e->n_rmp);
 	det_ctl = 1;
 	sfx_play(SFX_SELECT);
 }
@@ -1621,17 +1623,19 @@ static void draw_ctl_list(const CtlEdit *e, float a, float rise, unsigned acc) {
 	else snprintf(b, sizeof b, "%s DOES", pspurp_ctl_names[e->list_btn]);
 	section(CR_X, 64 + rise, b, a);
 	for (int r = 0; r < CE_LIST_VIS; r++) {
-		int k = e->list_scroll + r, cur, seen;
-		if (!ce_list_row(e, k, t, sizeof t, &cur, &seen)) break;
+		int k = e->list_scroll + r, cur, tag;
+		if (!ce_list_row(e, k, t, sizeof t, &cur, &tag)) break;
 		ctl_text(b, t, sizeof b);
 		float y = CR_LIST_Y + r * CR_LIST_P + rise;
 		int sel = e->list == CE_LIST_PICK && k == e->list_sel;
 		if (sel) sel_row(CR_X - 4, y, CR_R - CR_X + 2, CR_LIST_P, a);
 		if (cur) gfx_rect(CR_X - 9, y + 5, 3, 3, with_alpha(acc, a));
-		float tw = seen ? 128 : 178;
+		float tw = tag ? 128 : 178;
 		gfx_text(FACE_S, CR_X + 10, baseline_mid(FACE_S, y + CR_LIST_P / 2.0f), text_fit(FACE_S, b, tw, fit, sizeof fit),
 		         col_alpha(sel || cur || e->list == CE_LIST_SYSTEM ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
-		if (seen) gfx_text(FACE_I, CR_R - 4, baseline_mid(FACE_I, y + CR_LIST_P / 2.0f), "GAME USES", with_alpha(acc, a), ALIGN_RIGHT);
+		/* seen: the game polled it while playing (no button sends it); used: detection says the game reads it */
+		if (tag) gfx_text(FACE_I, CR_R - 4, baseline_mid(FACE_I, y + CR_LIST_P / 2.0f), tag == CE_TAG_SEEN ? "IN PLAY" : "GAME USES",
+		                  tag == CE_TAG_SEEN ? with_alpha(acc, a) : col_alpha(C_TEXT2, a), ALIGN_RIGHT);
 	}
 	if (e->list_n > CE_LIST_VIS) {   /* scrollbar */
 		float th = CE_LIST_VIS * CR_LIST_P, bh = th * CE_LIST_VIS / e->list_n;
@@ -1697,11 +1701,7 @@ static void draw_controls_page(const Game *g, float a, float rise, unsigned acc)
 		int n = snprintf(b, sizeof b, "Game also uses: ");
 		for (int k = 0; k < e->n_seen && n < (int)sizeof b - 30; k++) {
 			char t[32];
-			pspurp_action ka;
-			snprintf(ka.kind, sizeof ka.kind, "key");
-			snprintf(ka.arg, sizeof ka.arg, "%s", e->seen_raw[e->seen[k]]);
-			ka.quiet = 0;
-			pspurp_action_label(&ka, t, sizeof t);
+			ce_seen_text(e, k, t, sizeof t);
 			n += snprintf(b + n, sizeof b - n, "%s%s", k ? ", " : "", t);
 		}
 		ctl_text(fit, b, sizeof fit);
