@@ -89,6 +89,7 @@ int main(void) {
 
 	/* AGS games: own system and filter label */
 	assert(system_of("ags") == SYS_AGS && !strcmp(system_label(SYS_AGS), "AGS"));
+	assert(system_of("renpy") == SYS_RENPY && !strcmp(system_label(SYS_RENPY), "Ren'Py"));
 	{
 		const char *ja = "{\"games\":[{\"id\":\"jammer\",\"title\":\"Jammer\",\"system\":\"ags\",\"launch\":{\"eboot\":\"ms0:/PSP/GAME/PSPURP/players/ags/EBOOT.PBP\",\"args\":[\"ms0:/PSP/GAME/PSPURP/games/jammer\"]}}]}";
 		Library a;

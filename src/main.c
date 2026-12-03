@@ -64,6 +64,7 @@ static const SysInfo SYSINFO[] = {
 	{"love", "L\xC3\x96VE", "L\xC3\x96VE", 0xE8558F},
 	{"tic80", "TIC-80", "TIC-80", 0x41A6F6},
 	{"ags", "AGS", "Adventure Game Studio", 0x3DBE8B},
+	{"renpy", "Ren'Py", "Ren'Py", 0xD06A6A},
 };
 static const SysInfo *sysinfo(const char *raw) {
 	for (unsigned i = 0; i < sizeof SYSINFO / sizeof *SYSINFO; i++)
@@ -75,11 +76,11 @@ static const char *game_short(const Game *g) { const SysInfo *s = sysinfo(g->sys
 static const char *game_long(const Game *g) { const SysInfo *s = sysinfo(g->system); return s ? s->longname : g->system; }
 
 /* filters: All, then SYS_* order */
-static const int FILTERS[] = {-1, SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_TIC80, SYS_BITSY, SYS_LOVE, SYS_AGS};
-#define NFILTERS 10
+static const int FILTERS[] = {-1, SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_TIC80, SYS_BITSY, SYS_LOVE, SYS_AGS, SYS_RENPY};
+#define NFILTERS 11
 static const char *filter_label(int f) { return f < 0 ? "All" : system_label(f); }
 static unsigned filter_rgb(int f) {
-	static const unsigned c[] = {0x4F8EF7, 0x8E6CF7, 0x6DBE45, 0xE4473F, 0xFFA300, 0xF2C94C, 0xE8558F, 0x41A6F6, 0x3DBE8B, 0x6B7280};
+	static const unsigned c[] = {0x4F8EF7, 0x8E6CF7, 0x6DBE45, 0xE4473F, 0xFFA300, 0xF2C94C, 0xE8558F, 0x41A6F6, 0x3DBE8B, 0xD06A6A, 0x6B7280};
 	return f < 0 || f >= SYS_COUNT ? TH_ACCENT : c[f];
 }
 
