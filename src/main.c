@@ -1457,15 +1457,18 @@ static void open_controls(const Game *g) {
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_seen(e, e->out);
 	snprintf(p, sizeof p, "%s/controls-used.txt", det_dir);
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_used(e, e->out);
+	snprintf(p, sizeof p, "%s/controls-game.txt", det_dir);
+	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_game(e, e->out);
 	if (!strcasecmp(e->engine, "retro")) {
 		snprintf(p, sizeof p, "%s/controls-rmp.txt", det_dir);
 		if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_rmp(e, e->out);
 	}
 	e->out[0] = 0;
 	ce_init(e, &det_c);
-	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, seen %d, used %d, rmp %d", g->id,
+	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, seen %d, used %d, rmp %d, game %d (%d unmapped)", g->id,
 	      own ? "controls.cfg" : "default", det_c.preset[0] ? det_c.preset : "-", e->engine, e->n_act,
-	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->n_seen, e->n_used_raw, e->n_rmp);
+	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->n_seen, e->n_used_raw, e->n_rmp,
+	      e->n_game, ce_game_unmapped(e));
 	det_ctl = 1;
 	sfx_play(SFX_SELECT);
 }
@@ -1502,13 +1505,16 @@ static void ctl_leave(void) {
 /* one key press for the editor (repeats for the d-pad), with the launcher's sounds */
 static void ctl_input(unsigned pressed, int rep_ud, int rep_lr) {
 	CtlEdit *e = &det_ed;
-	unsigned k = pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER);
+	unsigned k = pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_SELECT);
 	if (rep_ud) k |= rep_ud < 0 ? PSP_CTRL_UP : PSP_CTRL_DOWN;
 	else if (rep_lr) k |= rep_lr < 0 ? PSP_CTRL_LEFT : PSP_CTRL_RIGHT;
 	if (!k) return;
 	int cur = e->cur, list = e->list, sel = e->list_sel, edits = e->edits, pl = e->pl_sel, saved = e->presets_len;
+	int view = e->view, gsel = e->g_sel;
 	int r = ce_key(e, k);
 	if (r == CE_BACK) { ctl_leave(); sfx_play(SFX_BACK); return; }
+	if (view != e->view) { sfx_play(SFX_SELECT); return; }
+	if (gsel != e->g_sel) { sfx_play(SFX_MOVE); return; }
 	if (strstr(e->msg, "too big")) sfx_play(SFX_ERROR);
 	else if (e->presets_len != saved || (k & PSP_CTRL_CROSS && edits != e->edits)) sfx_play(SFX_SELECT);
 	else if (edits != e->edits || pl != e->pl_sel) sfx_play(SFX_TOGGLE);
@@ -1686,9 +1692,91 @@ static void draw_ctl_rows(const CtlEdit *e, float a, float rise, unsigned acc) {
 	}
 }
 
+/* Select view: the game's controls (itch page, detection, seen in play), each with the PSP buttons sending it now;
+ * Cross picks the button (CE_LIST_BIND) */
+#define GV_Y 70
+#define GV_P 16
+static void draw_ctl_game(const Game *g, const CtlEdit *e, float a, float rise, unsigned acc) {
+	char name[32], verb[32], btns[64], b[160], fit[200];
+	int src, st;
+	uint32_t warn = HEX(TH_WARN, (int)(255 * a));
+	if (e->list == CE_LIST_BIND) {
+		ctl_text(b, e->game[e->g_sel].name, sizeof b);
+		snprintf(fit, sizeof fit, "%s%s%s", b, e->game[e->g_sel].verb[0] ? " - " : "", e->game[e->g_sel].verb);
+		section(56, 50 + rise, "SEND IT WITH", a);
+		text_sh(FACE_M, 424, baseline_mid(FACE_M, 50 + rise), text_fit(FACE_M, fit, 230, b, sizeof b), col_alpha(C_TEXT, a), ALIGN_RIGHT);
+		for (int r = 0; r < CE_LIST_VIS; r++) {
+			int k = e->list_scroll + r, cur, tag;
+			if (!ce_list_row(e, k, btns, sizeof btns, &cur, &tag)) break;
+			ctl_text(b, btns, sizeof b);
+			float y = GV_Y - 4 + r * 14 + rise;
+			int sel = k == e->list_sel;
+			if (sel) sel_row(52, y, 376, 14, a);
+			if (cur) gfx_rect(47, y + 5, 3, 3, with_alpha(acc, a));
+			gfx_text(FACE_S, 66, baseline_mid(FACE_S, y + 7), text_fit(FACE_S, b, 350, fit, sizeof fit),
+			         col_alpha(sel || cur ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+		}
+		return;
+	}
+	section(56, 50 + rise, "GAME CONTROLS", a);
+	int bad = ce_game_unmapped(e);
+	if (!e->n_game) snprintf(b, sizeof b, "nothing known yet");
+	else if (bad) snprintf(b, sizeof b, "%d not mapped", bad);
+	else snprintf(b, sizeof b, "all mapped");
+	gfx_text(FACE_S, 424, baseline_mid(FACE_S, 50 + rise), b, bad ? warn : col_alpha(C_MUTED, a), ALIGN_RIGHT);
+	if (!e->n_game) {
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 80 + rise), "PSPURP on your computer lists the game's controls here", col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 99 + rise), "after Detect, or keys it asks for while you play.", col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		return;
+	}
+	gfx_text(FACE_I, 66, baseline_mid(FACE_I, GV_Y - 6 + rise), "THE GAME EXPECTS", col_alpha(C_MUTED, a), ALIGN_LEFT);
+	gfx_text(FACE_I, 424, baseline_mid(FACE_I, GV_Y - 6 + rise), "PSP BUTTON NOW", col_alpha(C_MUTED, a), ALIGN_RIGHT);
+	for (int r = 0; r < CE_GAME_VIS; r++) {
+		int k = e->g_scroll + r;
+		if (!ce_game_row(e, k, name, sizeof name, verb, sizeof verb, btns, sizeof btns, &src, &st)) break;
+		float y = GV_Y + r * GV_P + rise, mid = y + GV_P / 2.0f;
+		int sel = k == e->g_sel;
+		if (sel) sel_row(52, y, 376, GV_P - 1, a);
+		/* name (+ the game's word, muted) | where it comes from (tiny) | buttons, or NOT MAPPED */
+		ctl_text(b, name, sizeof b);
+		float x = 66 + gfx_text(FACE_S, 66, baseline_mid(FACE_S, mid), text_fit(FACE_S, b, 130, fit, sizeof fit),
+		                        col_alpha(sel ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+		if (verb[0]) gfx_text(FACE_S, x + 6, baseline_mid(FACE_S, mid), text_fit(FACE_S, verb, 226 - x, fit, sizeof fit),
+		                      col_alpha(C_MUTED, a), ALIGN_LEFT);
+		const char *sw = src & CE_SRC_ITCH ? "ITCH" : src & CE_SRC_SEEN ? "PLAY" : "CODE";
+		gfx_text(FACE_I, 236, baseline_mid(FACE_I, mid), sw, col_alpha(C_MUTED, a * 0.8f), ALIGN_LEFT);
+		if (st == CE_GAME_NONE) text_sh(FACE_S, 424, baseline_mid(FACE_S, mid), "NOT MAPPED", warn, ALIGN_RIGHT);
+		else {
+			ctl_text(b, btns, sizeof b);
+			if (st == CE_GAME_PARTIAL) { int n = (int)strlen(b); snprintf(b + n, sizeof b - n, " (some)"); }
+			gfx_text(FACE_S, 424, baseline_mid(FACE_S, mid), text_fit(FACE_S, b, 150, fit, sizeof fit),
+			         st == CE_GAME_PARTIAL ? warn : with_alpha(acc, a), ALIGN_RIGHT);
+		}
+	}
+	if (e->n_game > CE_GAME_VIS) {   /* scrollbar */
+		float th = CE_GAME_VIS * GV_P, bh = th * CE_GAME_VIS / e->n_game;
+		int ms = e->n_game - CE_GAME_VIS;
+		gfx_rect(431, GV_Y + rise, 2, th, HEX(TH_SEL, (int)(255 * a)));
+		gfx_rect(431, GV_Y + rise + (th - bh) * e->g_scroll / ms, 2, bh, with_alpha(acc, a));
+	}
+}
+
 static void draw_controls_page(const Game *g, float a, float rise, unsigned acc) {
 	const CtlEdit *e = &det_ed;
 	char fit[200], b[200];
+	if (e->view == CE_VIEW_GAME) {
+		draw_ctl_game(g, e, a, rise, acc);
+		const char *msg = e->msg;
+		if (msg[0]) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), text_fit(FACE_S, msg, 168, fit, sizeof fit), with_alpha(acc, a), ALIGN_LEFT);
+		else if (e->list) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), "Replaces what it did", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		else {
+			float w = btn_pill(FACE_I, "SELECT", 56, 230 + rise, col_alpha(C_MUTED, a), ALIGN_LEFT);
+			gfx_text(FACE_S, 56 + w + 6, baseline_mid(FACE_S, 230 + rise), "Button map", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		}
+		if (e->n_game) hint(ICON_CROSS, 232, 230 + rise, e->list ? "Set" : "Set button", a);
+		hint(ICON_CIRCLE, 330, 230 + rise, e->list ? "Cancel" : "Back", a);
+		return;
+	}
 	section(56, 50 + rise, "CONTROLS", a);
 	const char *src = e->edits ? "Edited" : det_c.source == PCTL_SRC_GAME ? "This game's own" : "Default";
 	gfx_text(FACE_S, 424, baseline_mid(FACE_S, 50 + rise), src,
@@ -1699,7 +1787,15 @@ static void draw_controls_page(const Game *g, float a, float rise, unsigned acc)
 	gfx_text(FACE_S, 56, baseline_top(FACE_S, 82 + rise), text_fit(FACE_S, b, 152, fit, sizeof fit), col_alpha(C_TEXT2, a), ALIGN_LEFT);
 	int sel = e->list == CE_LIST_PICK ? e->list_btn : e->list ? -1 : e->cur < PCTL_N ? e->cur : -1;
 	draw_ctl_map(56, 104 + rise, a, acc, sel);
-	if (e->n_seen) {
+	if (e->n_game && !e->list) {   /* the game view's summary, and how to get there */
+		int bad = ce_game_unmapped(e);
+		if (bad) snprintf(b, sizeof b, "%d game control%s unmapped", bad, bad == 1 ? "" : "s");
+		else snprintf(b, sizeof b, "Game controls all mapped");
+		if (text_width(FACE_S, b) > 152) snprintf(b, sizeof b, bad ? "%d unmapped" : "All mapped", bad);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 182 + rise), b, bad ? HEX(TH_WARN, (int)(255 * a)) : col_alpha(C_MUTED, a), ALIGN_LEFT);
+		float w = btn_pill(FACE_I, "SELECT", 56, 205 + rise, col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56 + w + 6, baseline_mid(FACE_S, 205 + rise), "Game controls", col_alpha(C_TEXT2, a), ALIGN_LEFT);
+	} else if (e->n_seen) {
 		int n = snprintf(b, sizeof b, "Game also uses: ");
 		for (int k = 0; k < e->n_seen && n < (int)sizeof b - 30; k++) {
 			char t[32];

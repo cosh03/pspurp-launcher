@@ -172,6 +172,71 @@ int main(void) {
 	ce_key(&e, CROSS);                              /* tic:a now unsent: seen again, first */
 	CHECK(e.n_seen == 3 && ce_list_row(&e, 1, out, sizeof out, &cur, &tag) && tag == CE_TAG_SEEN && !strcmp(out, "A"));
 
+	/* the game view (Select): controls-game.txt rows + seen keys, buttons sending each, bind / unbind / d-pad */
+	CHECK(pspurp_controls_load(&c, "/nonexistent-game", "love") == 0);
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "love");
+	strcpy(e.actions, "key:up\tUp key\nkey:space\tSpace key\nkey:x\tX key\nkey:j\tJ key\n");
+	e.has_actions_file = 1;
+	ce_set_game(&e, "# PSPURP: the game's controls\nkey:up key:down key:left key:right\tid\tArrow keys\tmove\r\n"
+	                "key:z key:space\ti\tZ / Space\tjump\nkey:x\td\tX key\t\n\n");
+	ce_set_seen(&e, "j\nspace\n");
+	strcpy(c.act[PCTL_UP], "pad:dpup key:up");
+	strcpy(c.act[PCTL_DOWN], "key:down");
+	strcpy(c.act[PCTL_LEFT], "key:left");
+	strcpy(c.act[PCTL_RIGHT], "none");
+	strcpy(c.act[PCTL_CROSS], "pad:a key:space");
+	strcpy(c.mouse_act[PCTL_SQUARE], "key:x");
+	ce_init(&e, &c);
+	CHECK(e.n_game == 4 && e.game[1].src == (CE_SRC_ITCH | CE_SRC_SEEN) && e.game[3].src == CE_SRC_SEEN);
+	char nm[32], vb[32], bt[64];
+	int src, st;
+	CHECK(ce_game_row(&e, 0, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && !strcmp(nm, "Arrow keys")
+	      && !strcmp(vb, "move") && st == CE_GAME_PARTIAL && !strcmp(bt, "Up Down Left") && src == (CE_SRC_ITCH | CE_SRC_DETECTED));
+	CHECK(ce_game_row(&e, 1, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && st == CE_GAME_OK && !strcmp(bt, "Cross"));
+	CHECK(ce_game_row(&e, 2, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && st == CE_GAME_OK
+	      && !strcmp(bt, "(mouse: Square)"));
+	CHECK(ce_game_row(&e, 3, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && st == CE_GAME_NONE && !bt[0]
+	      && !strcmp(nm, "J key") && !vb[0]);
+	CHECK(!ce_game_row(&e, 4, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && ce_game_unmapped(&e) == 2);
+	ce_key(&e, 0x1);                                /* Select: the game view */
+	CHECK(e.view == CE_VIEW_GAME && e.g_sel == 0);
+	ce_key(&e, CROSS);                              /* Arrow keys: D-pad first, then the 12 buttons, No button */
+	CHECK(e.list == CE_LIST_BIND && e.list_n == 14 && e.pick[0] == CE_BIND_DPAD && e.list_sel == 1);
+	CHECK(ce_list_row(&e, 1, out, sizeof out, &cur, &tag) && cur && !strncmp(out, "Up: ", 4));
+	CHECK(ce_list_row(&e, 13, out, sizeof out, &cur, &tag) && !strcmp(out, "No button"));
+	ce_key(&e, UP);
+	ce_key(&e, CROSS);
+	CHECK(!e.list && !strcmp(c.act[PCTL_RIGHT], "key:right") && !strcmp(c.act[PCTL_UP], "key:up") && e.edits);
+	CHECK(ce_game_unmapped(&e) == 1);
+	ce_key(&e, DOWN); ce_key(&e, DOWN); ce_key(&e, DOWN); ce_key(&e, DOWN);
+	CHECK(e.g_sel == 3);
+	ce_key(&e, CROSS);                              /* J key -> Triangle */
+	CHECK(e.list_n == 13 && e.pick[0] == 0);
+	for (int i = 0; i < 7; i++) ce_key(&e, DOWN);
+	CHECK(e.pick[e.list_sel] == PCTL_TRIANGLE);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.act[PCTL_TRIANGLE], "key:j") && ce_game_unmapped(&e) == 0 && !strcmp(e.msg, "Now on Triangle"));
+	ce_key(&e, UP);                                 /* X key (mouse layer) -> No button */
+	ce_key(&e, CROSS);
+	for (int i = 0; i < 20; i++) ce_key(&e, DOWN);
+	ce_key(&e, CROSS);
+	CHECK(!c.mouse_act[PCTL_SQUARE][0] && ce_game_unmapped(&e) == 1);
+	ce_key(&e, UP);                                 /* Z / Space: unbinding leaves the button's other actions */
+	ce_key(&e, CROSS);
+	for (int i = 0; i < 20; i++) ce_key(&e, DOWN);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.act[PCTL_CROSS], "pad:a"));
+	ce_key(&e, 0x1);
+	CHECK(e.view == CE_VIEW_MAP && e.cur == PCTL_CROSS);
+	/* no controls-game.txt: rows from the used + seen files */
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "love");
+	ce_set_used(&e, "key:a\nkey:b\n");
+	ce_set_seen(&e, "b\nc\n");
+	ce_init(&e, &c);
+	CHECK(e.n_game == 3 && e.game[1].src == (CE_SRC_DETECTED | CE_SRC_SEEN) && e.game[2].src == CE_SRC_SEEN);
+
 	printf(fails ? "ctl_edit tests: %d FAILED\n" : "ctl_edit tests: all passed\n", fails);
 	return fails != 0;
 }
