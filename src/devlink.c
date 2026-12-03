@@ -13,8 +13,9 @@
 #include <stdio.h>
 #include <string.h>
 
-static int loaded;
+static int loaded, resident;
 int devlink_loaded(void) { return loaded; }
+int devlink_resident(void) { return resident; }
 
 static void flag_path(const char *own_dir, char *out, int len) { snprintf(out, len, "%s/dev.txt", own_dir); }
 
@@ -58,7 +59,7 @@ int devlink_load(const char *dir, char *err, int errlen) {
 	 * goes to the XMB as usual instead of resetting into PSPLink */
 	n += snprintf(args + n, sizeof args - n, "pspurp") + 1;
 	SceUID id = sceKernelLoadModule(prx, 0, NULL);
-	if (id == (int)0x8002013B) { loaded = 1; return 0; }
+	if (id == (int)0x8002013B) { loaded = resident = 1; return 0; }
 	if (id < 0) {
 		int r = device_load_start_module(prx);   /* KUBridge (starts it without args: PSPLink then uses ms0:) */
 		if (r < 0) { snprintf(err, errlen, "PSPLink load error %08X", (unsigned)id); return id; }
@@ -68,7 +69,7 @@ int devlink_load(const char *dir, char *err, int errlen) {
 	int status = 0;
 	int r = sceKernelStartModule(id, n, args, &status, NULL);
 	/* 0x8002013B: its library is registered already = PSPLink is running (kept from before) */
-	if (r == (int)0x8002013B) { sceKernelUnloadModule(id); loaded = 1; return 0; }
+	if (r == (int)0x8002013B) { sceKernelUnloadModule(id); loaded = resident = 1; return 0; }
 	if (r < 0) { snprintf(err, errlen, "PSPLink start error %08X", (unsigned)r); return r; }
 	loaded = 1;
 	return 0;

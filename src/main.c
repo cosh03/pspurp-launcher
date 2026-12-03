@@ -364,7 +364,7 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pspurp_remote_pause(1);
 			if (devlink_loaded()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
 			/* written now, before returning (the ring and the log thread wait until after the wake) */
-			logf_("power: suspending (flags %08X, main loop at %s)", (unsigned)flags, main_at);
+			logf_("power: suspending (flags %08X, main loop at %s, usb %03X)", (unsigned)flags, main_at, sceUsbGetState());
 			log_flush_force(150, 1);
 		}
 	}
@@ -438,8 +438,10 @@ static int trace_thread(SceSize args, void *argp) {
 		}
 		if (pw_usb_new) {
 			pw_usb_new = 0;
-			logf_("power: suspend: PSPLink link %s in %d ms (state %03X)",
-			      pw_usb_res < 0 ? "stop timed out, returned anyway" : "stopped", pw_usb_ms, sceUsbGetState());
+			int us = sceUsbGetState();
+			logf_("power: suspend: PSPLink link %s in %d ms (state %03X, %s)",
+			      pw_usb_res < 0 ? "stop timed out, returned anyway" : "stopped", pw_usb_ms, us,
+			      (us & USB_ST_ACTIVATED) ? "NOT idle" : "idle");
 		}
 		/* a sleep the callback missed: the RTC moved on, the system timer did not. Settled 3 s later: a resume
 		 * callback since the window began = fine, none = the wake path is started from here. */
@@ -2203,6 +2205,15 @@ static void sync_check(void) {
 	sfx_play(sm->problems ? SFX_ERROR : SFX_CONNECT);
 }
 
+/* before the restart into an updated PSPURP: no USB function or driver may stay started across the LoadExec
+ * (after one that did, the state read 221 at boot and the next sleep never woke) */
+static void usb_stop_for_restart(void) {
+	char b[200];
+	pspurp_remote_pause(1);
+	int s = usb_stop_all(b, sizeof b, 1500);
+	logf_("usb: stopped for the restart: %s%s", b, (s & USB_ST_ACTIVATED) ? " (still active, restarting anyway)" : "");
+}
+
 static void usb_leave(const char *why) {
 	if (!usb_mode) return;
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Finishing\xE2\x80\xA6", "Reading the Memory Stick"); gfx_end(); }
@@ -2234,9 +2245,12 @@ static void usb_leave(const char *why) {
 		if (lib.count) state_save(&st, &lib, state_path);
 		const char *av[2] = {own_eboot, "pspurp-return=update"};
 		char err[200];
+		usb_stop_for_restart();
 		log_flush();
 		launch_eboot(own_dir, own_eboot, av, 2, err, sizeof err);
 		logf_("usb: restart failed: %s", err);
+		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
+		pspurp_remote_pause(0);
 	}
 	/* everything the PC may have changed: library, covers, device report, staged installers */
 	load_library();
@@ -2321,13 +2335,20 @@ static void show_toast(const char *msg) { snprintf(toast, sizeof toast, "%s", ms
  * skipped then, and Settings > Connect to PC switches the link to storage for the sync and back after. */
 static void owner_log_line(const char *what) { logf_("owner: %s", what); }
 
+static int boot_usb_reset;   /* the boot found USB active and stopped it */
 static void dev_start(int from_combo) {
 	char dir[200], err[160];
 	if (!devlink_wanted(own_dir, dir, sizeof dir)) return;
 	if (usb_mode) return;
 	int r = devlink_load(dir, err, sizeof err);
 	if (r < 0) { logf_("dev: %s", err); show_toast(err); return; }
-	logf_("dev: PSPLink loaded from %s", dir);
+	logf_("dev: PSPLink loaded from %s%s", dir, devlink_resident() ? " (already running)" : "");
+	if (boot_usb_reset && devlink_resident() && !(usb_state_raw() & USB_ST_ACTIVATED)) {
+		/* PSPLink did not start fresh, so it will not bring its link up itself after the boot reset */
+		char b[160];
+		usb_hostfs_start(b, sizeof b);
+		logf_("usb: PSPLink link started after the boot reset: %s", b);
+	}
 	{ DeviceInfo d2; d2 = dev; device_poll_power(&d2);
 	  logf_("dev: power after PSPLink: battery %d%%, ac %d, charging %d, usb %03X", d2.battery_percent, d2.ac_power,
 	        d2.battery_charging, usb_state_raw()); }
@@ -2642,11 +2663,18 @@ static int power_frame(void) {
 			int act = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
 			/* back at 1.2 s (a stale link, if the suspend came before the stop, first goes down) */
 			if (!pw_link_t && dt >= 1200) {
-				char b[96];
+				/* the same clean restart as at boot: anything still active is stopped and waited idle first */
+				char b[200];
 				main_at = "wake: PSPLink link restart";
-				if (!usb_dev_down() && act) usb_dev_sleep();
-				usb_dev_wake(b, sizeof b);
-				logf_("power: PSPLink link %s", b);
+				int s0 = sceUsbGetState();
+				if (act) {
+					int s1 = usb_stop_all(b, sizeof b, 1000);
+					logf_("usb: after resume state %03X -> %03X%s %s", (unsigned)s0, (unsigned)s1,
+					      (s1 & USB_ST_ACTIVATED) ? " (not idle)" : "", b);
+				} else logf_("usb: after resume state %03X (idle, %s)", (unsigned)s0,
+				             usb_dev_down() ? "stopped at suspend" : "not stopped by the launcher");
+				usb_hostfs_start(b, sizeof b);
+				logf_("power: PSPLink link restarted: %s", b);
 				pw_link_t = now_ms | 1;
 			}
 			done = (pw_link_t && now_ms - pw_link_t >= 1500) || dt >= 8000;
@@ -2724,12 +2752,24 @@ int main(int argc, char *argv[]) {
 		if (usb_apply_pending()) {
 			const char *av[2] = {own_eboot, "pspurp-return=update"};
 			char err[200];
+			usb_stop_for_restart();
 			log_flush();
 			launch_eboot(own_dir, own_eboot, av, 2, err, sizeof err);
 			logf_("usb: restart failed: %s", err);
+			pspurp_remote_pause(0);
 		}
 	}
 	sync_check();   /* a sync through a card reader: the summary at the next start */
+	{   /* USB left active by what ran before (221 after an update restart: the next sleep died): clean stop,
+	     * in place, then PSPLink / auto connect start it as on a cold boot */
+		int s0 = usb_state_raw();
+		if (s0 > 0 && (s0 & USB_ST_ACTIVATED)) {
+			char b[200];
+			int s1 = usb_stop_all(b, sizeof b, 1500);
+			boot_usb_reset = 1;
+			logf_("usb: reset at boot (state %03X -> %03X) %s", (unsigned)s0, (unsigned)s1, b);
+		}
+	}
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	if (st.usb_auto) usb_auto_arm();
 	if (dev_on) logf_("boot: after dev start + usb auto (%s)", st.usb_auto ? "auto on" : "auto off");

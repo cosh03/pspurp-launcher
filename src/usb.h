@@ -31,4 +31,12 @@ int usb_dev_sleep(void);
 int usb_dev_down(void);
 void usb_dev_wake(char *out, int len);
 
+/* a clean USB restart point: every function deactivated, the storage, usbhostfs and bus drivers stopped,
+ * then waits (up to timeout_ms) until no device is active. out: the codes and states, for the log.
+ * Returns the final sceUsbGetState(). Used before the restart after an update and at boot when the bus was
+ * left active (state 221 after an update restart: the next sleep never woke). */
+int usb_stop_all(char *out, int len, int timeout_ms);
+/* PSPLink's link on again (bus, usbhostfs, PID 0x1C9) after usb_stop_all when PSPLink was already resident */
+void usb_hostfs_start(char *out, int len);
+
 #endif

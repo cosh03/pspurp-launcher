@@ -190,6 +190,7 @@ int usb_dev_sleep(void) {
 	dev_codes[1] = sceUsbStop(HOSTFS_DRIVER, 0, 0);
 	dev_codes[2] = sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, 0);
 	dev_down = 1;
+	for (int i = 0; i < 6 && (sceUsbGetState() & USB_ST_ACTIVATED); i++) sceKernelDelayThread(10000);   /* idle, within the 100 ms */
 	return 1;
 }
 int usb_dev_down(void) { return dev_down; }
@@ -204,4 +205,35 @@ void usb_dev_wake(char *out, int len) {
 		snprintf(out + n, len - n, "restarted %X %X %X", (unsigned)a, (unsigned)b, (unsigned)c);
 	}
 	dev_down = 0;
+}
+
+/* ---- clean USB stop (update restart, boot reset) ---- */
+int usb_stop_all(char *out, int len, int timeout_ms) {
+	int s0 = sceUsbGetState();
+	int d1 = active ? sceUsbDeactivate(PID_STOR) : 0;
+	int d2 = (sceUsbGetState() & USB_ST_ACTIVATED) ? sceUsbDeactivate(PID_HOSTFS) : 0;
+	active = 0;
+	sceKernelDelayThread(200000);
+	int a = sceUsbStop(PSP_USBSTOR_DRIVERNAME, 0, 0);
+	int b = sceUsbStop(HOSTFS_DRIVER, 0, 0);
+	int c = sceUsbStop(PSP_USBBUS_DRIVERNAME, 0, 0);
+	stor_started = prepared = swapped = 0;
+	int st = sceUsbGetState(), waited = 0;
+	while (st > 0 && (st & USB_ST_ACTIVATED) && waited < timeout_ms) {
+		sceKernelDelayThread(50000);
+		waited += 50;
+		st = sceUsbGetState();
+	}
+	if (out) snprintf(out, len, "state %03X -> %03X in %d ms [stor deact %X, hostfs deact %X, stor stop %X, hostfs stop %X, bus stop %X]",
+	                  (unsigned)s0, (unsigned)st, waited, (unsigned)d1, (unsigned)d2, (unsigned)a, (unsigned)b, (unsigned)c);
+	return st;
+}
+
+void usb_hostfs_start(char *out, int len) {
+	dev_down = 0;
+	int a = sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
+	int b = sceUsbStart(HOSTFS_DRIVER, 0, 0);
+	int c = sceUsbActivate(PID_HOSTFS);
+	if (out) snprintf(out, len, "bus start %X, hostfs start %X, hostfs act %X, state %03X", (unsigned)a, (unsigned)b, (unsigned)c,
+	                  (unsigned)sceUsbGetState());
 }
