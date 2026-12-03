@@ -368,7 +368,7 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pw_woke_t = 0;
 			pw_switch_t = ms_now() | 1;
 			pspurp_remote_pause(1);
-			if (devlink_loaded() || usb_watching()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
+			if (devlink_launcher_owns_sleep() || usb_watching()) pw_usb_stop();   /* pspurp-link: its own power callback */   /* host0: polling paused above, log writes wait on pw_asleep */
 			/* developer mode ran in this power cycle: the menu plugin turns the switch into a power-off (standby) */
 			if (devpower_seen) logf_("power: devpower: PSPLink ran in this power cycle: the menu plugin powers the PSP off (standby) instead of sleeping");
 			/* written now, before returning (the ring and the log thread wait until after the wake) */
@@ -2517,7 +2517,7 @@ static void dev_start(int from_combo) {
 	if (usb_mode) return;
 	int r = devlink_load(dir, err, sizeof err);
 	if (r < 0) { logf_("dev: %s", err); show_toast(err); return; }
-	logf_("dev: PSPLink loaded from %s%s", dir, devlink_resident() ? " (already running)" : "");
+	logf_("dev: %s loaded from %s%s", devlink_name(), dir, devlink_resident() ? " (already running)" : "");
 	if (boot_usb_reset && devlink_resident() && !(usb_state_raw() & USB_ST_ACTIVATED)) {
 		/* PSPLink did not start fresh, so it will not bring its link up itself after the boot reset */
 		char b[160];
@@ -2843,12 +2843,12 @@ static int power_frame(void) {
 		covers_retry_failed();
 		save_checked_for = -1;
 		logf_("power: wake, main loop running (flags %08X)%s", (unsigned)pw_flags,
-		      devlink_loaded() ? ", PSPLink link back at 1.2 s" : "");
+		      devlink_launcher_owns_sleep() ? ", PSPLink link back at 1.2 s" : devlink_loaded() ? ", pspurp-link restarts its own USB" : "");
 	}
 	if (pw_wake_t) {
 		unsigned dt = now_ms - pw_wake_t;
 		int done = 0;
-		if (devlink_loaded()) {
+		if (devlink_launcher_owns_sleep()) {
 			int act = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
 			/* back at 1.2 s (a stale link, if the suspend came before the stop, first goes down) */
 			if (!pw_link_t && dt >= 1200) {
@@ -2885,7 +2885,7 @@ static int power_frame(void) {
 	if (pw_switch_t && !pw_suspending && !pw_wake_t && now_ms - pw_switch_t >= 10000) {
 		char b[96] = "";
 		pw_switch_t = 0;
-		if (devlink_loaded() && !(sceUsbGetState() & USB_ST_ACTIVATED)) usb_dev_wake(b, sizeof b);
+		if (devlink_launcher_owns_sleep() && !(sceUsbGetState() & USB_ST_ACTIVATED)) usb_dev_wake(b, sizeof b);
 		pw_asleep = 0;
 		pw_hold = 0;
 		pspurp_remote_pause(0);
