@@ -2197,11 +2197,15 @@ static int usb_session_write(void) {
 	return ok ? 0 : -1;
 }
 
+/* rename, else copy to <dst>.new and rename that into place: a copy cut off (card full, power) never leaves a
+ * half-written dst, only a .new that the next boot removes */
 static int move_file(const char *src, const char *dst) {
 	if (sceIoRename(src, dst) >= 0) return 0;
+	char tmp[360];
+	snprintf(tmp, sizeof tmp, "%s.new", dst);
 	SceUID in = sceIoOpen(src, PSP_O_RDONLY, 0);
 	if (in < 0) return in;
-	SceUID out = sceIoOpen(dst, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+	SceUID out = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
 	if (out < 0) { sceIoClose(in); return out; }
 	static char buf[32768];
 	int n, r = 0;
@@ -2210,8 +2214,11 @@ static int move_file(const char *src, const char *dst) {
 	sceIoClose(in);
 	if (sceIoClose(out) < 0) r = -1;
 	if (n < 0) r = n;
-	if (r >= 0) sceIoRemove(src);
-	return r;
+	if (r < 0) { sceIoRemove(tmp); return r; }
+	sceIoRemove(dst);
+	if ((r = sceIoRename(tmp, dst)) < 0) { sceIoRemove(tmp); return r; }
+	sceIoRemove(src);
+	return 0;
 }
 
 /* 1 when both files exist with the same size and bytes */
@@ -2308,6 +2315,7 @@ static int usb_apply_pending_why(char *why, int wn) {
 			} else sceIoRemove(dst);
 			int r = move_file(src, dst);
 			logf_("usb: pending %s -> %s: %d", names[i], dst, r);
+			if (r < 0 && eb) { sceIoRename(old, dst); logf_("usb: pending EBOOT not moved: the running one put back"); continue; }
 			if (r >= 0 && strcasecmp(names[i], "pspurp.json")) {
 				new_eboot = 1;
 				int l = why ? (int)strlen(why) : 0;
@@ -2960,7 +2968,30 @@ static void jr_acks(unsigned a) {
 	if (a || f) { jr_changes++; hello_dirty = 1; }
 }
 
+/* *.new left by a write that was cut off (card full, power off): the real file was never replaced, the .new goes */
+static void clean_new_files(const char *dir) {
+	SceUID d = sceIoDopen(dir);
+	if (d < 0) return;
+	SceIoDirent e;
+	char names[8][128];
+	int n = 0;
+	memset(&e, 0, sizeof e);
+	while (n < 8 && sceIoDread(d, &e) > 0) {
+		size_t l = strlen(e.d_name);
+		if (!FIO_S_ISDIR(e.d_stat.st_mode) && l > 4 && l < 128 && !strcasecmp(e.d_name + l - 4, ".new")) snprintf(names[n++], 128, "%s", e.d_name);
+		memset(&e, 0, sizeof e);
+	}
+	sceIoDclose(d);
+	for (int i = 0; i < n; i++) {
+		char p[400];
+		snprintf(p, sizeof p, "%s/%s", dir, names[i]);
+		logf_("boot: stale %s removed: %d", p, sceIoRemove(p));
+	}
+}
 static void journal_boot(const char *ret_tag) {
+	clean_new_files(own_dir);
+	clean_new_files("ms0:/PSP/PSPURP");
+	clean_new_files(CTL_DIR);
 	jr_mtx = sceKernelCreateSema("pspurp journal", 0, 1, 1, NULL);
 	jr_work = malloc(JR_WORK);
 	if (!jr_work) logf_("journal: no work buffer (acks / copies off)");

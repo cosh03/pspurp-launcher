@@ -391,3 +391,8 @@ No games can be deleted or hidden on the PSP yet; when that comes it journals `g
 zone through pspurp-link's own command (kernel side), which must check `clock_sync=1` in
 PSP/GAME/PSPURP/state.txt (unless the PC marks the request manual) and act only while the launcher runs. The launcher
 tells a set clock from a sleep (an RTC jump with no power callback) and journals `clock`.
+
+**Times.** psp_time, journal `<unix>`, play start/end are UTC (RTC tick). File times on the card (FAT, and the
+journal's save mtime=) are the PSP's local time: UTC + tz_offset_min (+60 when dst=1), as the XMB sets it; the PC
+converts them with the hello's tz_offset_min / dst. Writes are write-then-rename (`<file>.new`); a `.new` left by a
+cut-off write is removed at the next launcher start (own folder, PSP/PSPURP, PSP/PSPURP/controls).
