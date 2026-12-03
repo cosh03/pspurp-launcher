@@ -335,3 +335,52 @@ select that game and start it through try_start(), `<seq> storage open` (home sc
 with PSPLink's link swapped out ("Don't unplug the cable"; the PC app ejects it and the link comes back). The
 launcher adds `battery=<n|-> charging=<0|1>` to `host0:/pspurp-status` every 20 s. Laptop tools: `<workspace>/psplink-host` (README).
 tools/devboot = `pspurp_boot.prx` (kernel module: `ldstart` it from PSPLink to chain-load the launcher).
+
+## 8. PC link ("always connected") and the change journal (2026-12-03)
+
+**Link.** With the cable in (Settings "PC link when the cable is in", state.txt `link_auto=1`, default on) the
+launcher's bus-only cable watch sees the cable and loads pspurp-link (ms0:/PSP/GAME/PSPURPLINK/pspurp_link.prx,
+argv `<EBOOT> host0:/ pspurp user`) without a screen change. User mode = USB function (PID 0x1C9, host0:) + the
+link's own power callback (USB down at suspend, up 1.2 s after resume); no shell, tty or crash capture unless
+link.ini says `user_shell=1` / `user_tty=1` / `user_crash=1`. The top bar shows "CONNECTED TO PC" while the PC
+app answers on host0: ("PC CONTROL" in developer mode). The link stays loaded until the next LoadExec (pulling the
+cable does not unload it). At every launch the launcher writes ms0:/PSP/PSPURP/link.txt when the link is up in
+user mode with the cable in (removed otherwise); the HOME menu plugin then loads the same link into the game.
+A cable plugged in during a game is picked up at the next return to the launcher.
+
+USB mass storage only on request: Settings "Connect as USB drive", or `<seq> storage open` from the PC. The link's
+function is swapped out for the export and back after the eject (or the launcher restarts, then reloads the link).
+
+Developer mode (dev.txt; L+R+Select or Settings) = the same pspurp-link in "dev" mode (link.ini's shell / tty /
+crash), remote input, the console copy of launcher.log. `link=psplink` in dev.txt = the old PSPLink (only then the
+menu's devpower power-off fallback applies; its mark now carries `boot=<power-on time>` and a mark from an
+earlier power cycle is removed). Switching developer mode while a link of the other mode is loaded restarts the
+launcher (return tag `pspurp-return=dev`).
+
+**Hello** (host0:/pspurp-hello, `key=value` lines, written via .tmp + rename when the PC app answers, after
+every journal change and every 10 s; the launcher writes running=launcher, the HOME menu running=game):
+
+    pspurp-hello=1  launcher=<ver>  [menu=<ver>]  link=<major.minor>  link_mode=user|dev
+    running=launcher|game  game=<id>|-  card_free_mb  card_total_mb  battery=<%|-1>  charging=0|1  ac=0|1
+    journal_id  journal_head  journal_base  psp_time=<UTC unix>  [model=<name>]  dev=0|1
+
+**Journal** (ms0:/PSP/PSPURP/journal.txt; copy at host0:/pspurp-journal, refreshed on connect and after every
+append; format in src/pspurp_journal.h). Header `#PSPURP-JOURNAL 1 id=<unix> base=<seq> [lost=<seq>]`, then
+`<seq> <unix> <type> k=v ... *<fnv1a32>`; values %XX-escaped; lines with a bad checksum are torn: skip them.
+A new `id` = history lost (rescan); `lost=` = entries up to that seq dropped (over 128 KB without an ack).
+
+| type | fields | by |
+|---|---|---|
+| play | game start end secs [active] how=<return tag> / how=xmb [end_local] | launcher, at its next start |
+| save | game path change=new/changed/deleted [size mtime=<FAT local YYYYMMDDhhmmss>] | launcher (saves_hint listed at launch vs after) |
+| controls | game file by=launcher/menu | details editor / HOME menu Controls |
+| presets | file by | same |
+| display | game file by=menu | HOME menu Text size (AGS display.cfg) |
+| state | sort filter grid badges sounds logo p8 debug link_auto dev | launcher, 5 s after a change (or at launch / USB / exit) |
+
+Acks: `<seq> journal ack <n>` in host0:/pspurp-input (the launcher, within 250 ms) or a file
+ms0:/PSP/PSPURP/journal.ack containing `<n>` (applied at launcher start, after a USB eject, every 5 s while linked).
+Entries up to n are dropped (rewrite via journal.tmp + rename; base=n). Saves the PSP makes are found without
+per-player code: saves_hint folder = everything under it (3 levels); saves_hint file = same-extension files in the
+game's own folder, or files named like it in a shared folder (RetroArch saves, PICO-8 cdata).
+No games can be deleted or hidden on the PSP yet; when that comes it journals `game id=<id> change=deleted|hidden`.

@@ -8,4 +8,6 @@ gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -o tests/test_d
 ./tests/test_device
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -DPSPURP_FLIP_HOST -o tests/test_flip tests/test_flip.c src/pspurp_flip.c
 ./tests/test_flip
+gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal_stub -o tests/test_journal tests/test_journal.c
+./tests/test_journal
 make -s -C tests/controls

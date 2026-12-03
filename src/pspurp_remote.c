@@ -9,6 +9,9 @@
  *     <seq> press <buttons hex> <lx|-1> <ly|-1> <ms>
  *     <seq> launch <game id>
  *     <seq> storage open          (the launcher: switch the link to USB storage; see pspurp_remote_storage)
+ *     <seq> journal ack <n>       (the launcher: the PC has journal entries up to n; see pspurp_journal.h)
+ * The launcher also runs it without dev.txt for the everyday link (pspurp_remote_start_link): then only
+ * storage / journal commands count.
  * A seq not seen before starts the command; a press lasts <ms> from when the PSP first read it.
  *
  * Owner detection: apply() looks at the HARDWARE pad (before the remote buttons are ORed in). A real press or a
@@ -35,7 +38,10 @@ static volatile int started, active, paused;
 static volatile unsigned r_mask;
 static volatile int r_lx = -1, r_ly = -1;
 static volatile unsigned long long r_until;
-static unsigned last_seq[3] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};   /* press, launch, storage */
+static unsigned last_seq[4] = {0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};   /* press, launch, storage, journal */
+static volatile int link_user = 0;     /* started by pspurp_remote_start_link without the developer extras */
+static volatile unsigned journal_ack;
+static void (*link_hook)(void);
 static volatile int storage_pending;
 static char launch_id[48];
 static volatile int launch_pending;
@@ -91,6 +97,14 @@ static void parse_line(const char *p) {
 	if (!w[0]) return;
 	unsigned seq = (unsigned)num(w, 10);
 	p = word(p, w, sizeof w);
+	if (streq(w, "journal")) {
+		if (seq == last_seq[3]) return;
+		last_seq[3] = seq;
+		p = word(p, w, sizeof w);
+		if (streq(w, "ack")) { word(p, w, sizeof w); journal_ack = (unsigned)num(w, 10); }
+		return;
+	}
+	if (link_user && !streq(w, "storage")) return;   /* the everyday link: no remote buttons / launches */
 	if (streq(w, "press")) {
 		if (seq == last_seq[0]) return;
 		last_seq[0] = seq;
@@ -178,6 +192,7 @@ static int poller(SceSize args, void *argp) {
 		if (paused) { sceKernelDelayThread(200000); continue; }
 		if (!link_ready()) { sceKernelDelayThread(200000); continue; }
 		status_write();
+		if (link_hook) link_hook();
 		SceUID fd = sceIoOpen("host0:/pspurp-input", PSP_O_RDONLY, 0);
 		if (fd < 0) {
 			/* 0x80020321: no host0: device (PSPLink not loaded yet) */
@@ -199,7 +214,7 @@ static int poller(SceSize args, void *argp) {
 				}
 			}
 		}
-		sceKernelDelayThread(50000);
+		sceKernelDelayThread(link_user ? 250000 : 50000);
 	}
 	return 0;
 }
@@ -218,6 +233,19 @@ int pspurp_remote_start(int kernel) {
 	active = 1;
 	return 1;
 }
+
+int pspurp_remote_start_link(int dev, void (*hook)(void)) {
+	link_hook = hook;
+	if (active) { if (dev) link_user = 0; return 1; }
+	started = 1;
+	link_user = !dev;
+	SceUID th = sceKernelCreateThread("pspurp remote", poller, 0x18, 0x2000, PSP_THREAD_ATTR_USER, NULL);
+	if (th < 0) return 0;
+	sceKernelStartThread(th, 0, NULL);
+	active = 1;
+	return 1;
+}
+unsigned pspurp_remote_journal_ack(void) { unsigned a = journal_ack; journal_ack = 0; return a; }
 
 int pspurp_remote_active(void) { return active; }
 void pspurp_remote_pause(int p) { paused = p; if (p) up_since = 0; }

@@ -30,6 +30,7 @@
 #include "syncsum.h"
 #include "pspurp_controls.h"
 #include "pspurp_ctl_edit.h"
+#include "pspurp_journal.h"
 #include "logo_data.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
@@ -368,7 +369,7 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pw_woke_t = 0;
 			pw_switch_t = ms_now() | 1;
 			pspurp_remote_pause(1);
-			if (devlink_launcher_owns_sleep() || usb_watching()) pw_usb_stop();   /* pspurp-link: its own power callback */   /* host0: polling paused above, log writes wait on pw_asleep */
+			if (devlink_launcher_owns_sleep() || (usb_watching() && !devlink_loaded())) pw_usb_stop();   /* pspurp-link: its own power callback */   /* host0: polling paused above, log writes wait on pw_asleep */
 			/* developer mode ran in this power cycle: the menu plugin turns the switch into a power-off (standby) */
 			if (devpower_seen) logf_("power: devpower: PSPLink ran in this power cycle: the menu plugin powers the PSP off (standby) instead of sleeping");
 			/* written now, before returning (the ring and the log thread wait until after the wake) */
@@ -421,7 +422,7 @@ static int tty_thread(SceSize args, void *argp) {
 	unsigned up_t = 0;
 	for (;;) {
 		sceKernelDelayThread(100000);
-		int up = devlink_loaded() && !usb_mode && !log_block && !pw_asleep && !usb_dev_down() &&
+		int up = devlink_loaded() && devlink_dev_mode() && !usb_mode && !log_block && !pw_asleep && !usb_dev_down() &&
 		         (sceUsbGetState() & (USB_ST_ACTIVATED | USB_ST_HOST)) == (USB_ST_ACTIVATED | USB_ST_HOST);
 		if (!up) { up_t = 0; continue; }
 		if (!up_t) up_t = ms_now() | 1;
@@ -522,6 +523,17 @@ static int filter_count(int f) {
 }
 
 static Game *cur_game(void) { return nview ? &lib.games[view[sel]] : NULL; }
+/* PC link + change journal (defined further down) */
+static int jr_append(const char *type, const char *fields);
+static void jr_state(int force);
+static void run_begin(const Game *g);
+static void link_marker(int on);
+static void link_hook(void);
+static void link_hook_wait(void);
+static void remote_seq_restore(void);
+static void self_restart(const char *tag, const char *why);
+static void jr_acks(unsigned remote_ack);
+static void hello_changed(void);
 
 static void set_selection(int s, unsigned dur) {
 	if (s < 0) s = 0;
@@ -1176,20 +1188,6 @@ static void draw_home(void) {
 	draw_footer(1);
 }
 
-/* developer mode ("PC control"): a small pixel pill in the top bar, measured so it never overlaps the
- * filter pill or the counter; falls back to "PC", then to nothing if even that does not fit */
-static void draw_dev_badge(void) {
-	const char *lab = "PC CONTROL";
-	float w = text_width(FACE_D, lab) + 10;
-	if (hud_right - w < hud_left) { lab = "PC"; w = text_width(FACE_D, lab) + 10; }
-	if (hud_right - w < hud_left) return;
-	float x = (int)(hud_right - w);
-	gfx_rect(x + 1, 18, w, 13, C_SHADOW);
-	gfx_rrect(x, 17, w, 13, 2, HEX(TH_SEL, 255));
-	gfx_frame(x, 17, w, 13, 1, C_EDGE, 0, 0, 0);
-	gfx_text(FACE_D, x + w / 2, baseline_mid(FACE_D, 23.5f), lab, C_ACCENT, ALIGN_CENTER);
-}
-
 static void draw_message(const char *big, const char *small) {
 	draw_background();
 	draw_wordmark(1);
@@ -1492,18 +1490,23 @@ static void ctl_leave(void) {
 		sceIoMkdir(CTL_DIR, 0777);
 		int r = pspurp_controls_write_file(CTL_DIR "/presets.cfg", e->presets, e->presets_len);
 		logf_("controls: wrote %s/presets.cfg: %d (%d bytes)", CTL_DIR, r, e->presets_len);
+		if (r >= 0) { char fl[PJ_LINE_MAX] = ""; pj_kv(fl, sizeof fl, "file", CTL_DIR "/presets.cfg"); pj_kv(fl, sizeof fl, "by", "launcher"); jr_append("presets", fl); }
 	}
 	if (e->edits) {
 		int n = pspurp_controls_format(&det_c, 0, e->out, CE_OUT_MAX);
 		snprintf(p, sizeof p, "%s/controls.cfg", det_dir);
 		int r = n < 0 ? -1 : pspurp_controls_write_file(p, e->out, n);
 		logf_("controls: wrote %s: %d (%d bytes)", p, r, n);
+		const char *gid = strrchr(det_dir, '/') ? strrchr(det_dir, '/') + 1 : "-";
+		char fl[PJ_LINE_MAX];
+		if (r >= 0) { fl[0] = 0; pj_kv(fl, sizeof fl, "game", gid); pj_kv(fl, sizeof fl, "file", p); pj_kv(fl, sizeof fl, "by", "launcher"); jr_append("controls", fl); }
 		if (!strcasecmp(e->engine, "retro") && e->n_rmp) {
 			n = ce_rmp_text(&det_c, e->out, CE_OUT_MAX);
 			for (int i = 0; i < e->n_rmp; i++) {
 				snprintf(p, sizeof p, "ms0:/%s", e->rmp[i]);
 				r = pspurp_controls_write_file(p, e->out, n);
 				logf_("controls: wrote %s: %d (%d bytes)", p, r, n);
+				if (r >= 0) { fl[0] = 0; pj_kv(fl, sizeof fl, "game", gid); pj_kv(fl, sizeof fl, "file", p); pj_kv(fl, sizeof fl, "by", "launcher"); jr_append("controls", fl); }
 			}
 		}
 	}
@@ -1906,8 +1909,8 @@ static void draw_panel(void) {
 		section(56, 50 + rise, "SETTINGS", a);
 		gfx_text(FACE_I, 56 + text_width(FACE_D, "SETTINGS") + 8, baseline_mid(FACE_I, 50 + rise), "v" PSPURP_VERSION, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
-		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Show the phoenix logo", "PICO-8 buttons", "Connect to PC",
-		                                          "Connect when the cable is plugged in", "Developer mode (PC control)",
+		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Show the phoenix logo", "PICO-8 buttons", "Connect as USB drive",
+		                                          "PC link when the cable is in", "Developer mode",
 		                                          "Detailed logs", "Reload library", "System"};
 		const char *HELP[SETTINGS_ROWS] = {
 			"System name on each cover.",
@@ -1915,9 +1918,9 @@ static void draw_panel(void) {
 			"The phoenix next to PSPURP in the top bar.",
 			st.p8_primary ? "Cross = PICO-8 O (primary), Circle = PICO-8 X."
 			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
-			"USB storage now, for syncing with PSPURP on the PC.",
-			"Cable in starts Connect to PC (not in developer mode).",
-			"PC control (PSPLink), L+R+Select. Sleep then powers off (till power-off).",
+			"USB storage now (file manager, big copies). Back to the link after Eject.",
+			"Cable in: PSPURP on your PC syncs over the link, no USB mode.",
+			"Link with shell, console and crash logs. L+R+Select.",
 			"Launcher and players log more. Always on in developer mode.",
 			"Read the library from the Memory Stick again.",
 			"Model, firmware, CFW, battery, CFW installers.",
@@ -1928,7 +1931,7 @@ static void draw_panel(void) {
 			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 7), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
 			              : i == SR_LOGO ? (st.logo ? "On" : "Off")
-			              : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
+			              : i == SR_USB_AUTO ? (st.link_auto ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
 			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
 			              : i == SR_P8BTN ? (st.p8_primary ? "Primary on Cross" : "Match symbols")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
@@ -2081,6 +2084,10 @@ static void do_launch(void) {
 	g->played = (unsigned)time(NULL);
 	snprintf(st.last, sizeof st.last, "%s", g->id);
 	state_save(&st, &lib, state_path);
+	jr_state(1);
+	run_begin(g);   /* the saves as they are now (compared at the next launcher start) */
+	/* the HOME menu loads the everyday link into the game when it is up with the cable in */
+	link_marker(devlink_loaded() && !devlink_dev_mode() && (sceUsbGetState() & USB_ST_CABLE) != 0);
 	sfx_shutdown();   /* free the audio channel for the player */
 	/* the display freezes during LoadExec: both buffers hold the final frame */
 	for (int i = 0; i < 2; i++) { gfx_begin(0xFF000000); draw_home(); gfx_end(); }
@@ -2095,6 +2102,7 @@ static void do_launch(void) {
 	char err[300];
 	launch_exec(own_dir, g->eboot, argv, argc, err, sizeof err);
 	/* only here on failure */
+	sceIoRemove("ms0:/PSP/PSPURP/run.txt");
 	if (sfx_init() == 0) sfx_enable(st.sounds);
 	starting = 0;
 	covers_init(&lib, lib_dir);
@@ -2142,24 +2150,15 @@ static void start_installer(const StagedItem *it) {
 /* While connected the PC owns the Memory Stick: no ms0: access at all (no covers, logs, state, saves checks).
  * It ends when the PC lets go (eject / power-off: the host connection drops), the cable is pulled, or
  * Circle (twice while the PC still has it). Then the library is read again and the home screen shows it. */
-static unsigned usb_t0, usb_poll_t, usb_warn_t, usb_auto_t, power_tick_t;
+static unsigned usb_t0, usb_poll_t, usb_warn_t, power_tick_t;
 static int power_locked;
-static int usb_host_seen, usb_lost, usb_last_st = -1, usb_auto_cable = -1;
-static unsigned usb_auto_settle_t;   /* the bus driver (re)started: the cable bit is not trusted for 1 s */
+static int usb_host_seen, usb_lost, usb_last_st = -1;
 static char usb_why[64];
 static int usb_remote;   /* this export was asked for by the PC (developer mode, "storage open" over host0:) */
 
 static void usb_auto_arm(void) {
-	/* starts the bus driver only (usb_watch_start: the storage modules wait for an actual connect) so the cable
-	 * state can be read; a cable already in
-	 * when this runs does not count: only plugging it in does */
-	if (usb_watch_start() < 0) { logf_("usb: auto connect unavailable: %s", usb_error()); return; }
-	/* the cable bit comes up a moment after the bus driver starts: read right away, a cable already in looked
-	 * "plugged in" a frame later, so every restart after an eject went straight back to USB mode */
-	int cable = 0;
-	for (int i = 0; i < 8 && !cable; i++) { sceKernelDelayThread(50000); cable = (usb_state() & USB_ST_CABLE) != 0; }
-	usb_auto_cable = cable;
-	usb_auto_settle_t = ms_now() | 1;
+	/* the PC link's cable watch: the bus driver only (no storage modules), so the cable bit can be read */
+	if (usb_watch_start() < 0) logf_("usb: cable watch unavailable: %s", usb_error());
 }
 
 /* ---- the PC must not rewrite files in the running launcher's own folder during the export ----
@@ -2309,6 +2308,7 @@ static int usb_apply_pending(void) { return usb_apply_pending_why(NULL, 0); }
 
 static void usb_enter(const char *why) {
 	if (usb_mode) return;
+	jr_state(1);
 	logf_("usb: connect (%s), state %03X", why, usb_state());
 	if (lib.count) state_save(&st, &lib, state_path);
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
@@ -2321,6 +2321,7 @@ static void usb_enter(const char *why) {
 	/* developer mode: the remote-input poller off host0: before PSPLink's link is stopped (it waits 1.5 s of
 	 * live link again after the pause) */
 	pspurp_remote_pause(1);
+	link_hook_wait();   /* no hello / journal copy still reading the stick */
 	sceKernelDelayThread(150000);
 	int r = usb_connect();
 	if (r >= 0) {
@@ -2433,7 +2434,8 @@ static void usb_leave(const char *why) {
 	refresh_device();
 	save_checked_for = -1;
 	logf_("library %d after USB: %d games, last=%s", lib_status, lib.count, st.last);
-	if (st.usb_auto) usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0;
+	jr_acks(0);   /* a journal.ack the PC wrote to the stick */
+	hello_changed();
 	sync_check();
 }
 
@@ -2515,6 +2517,7 @@ static void dev_start(int from_combo) {
 	char dir[200], err[160];
 	if (!devlink_wanted(own_dir, dir, sizeof dir)) return;
 	if (usb_mode) return;
+	if (devlink_loaded() && !devlink_dev_mode()) { self_restart("pspurp-return=dev", "developer mode on, the everyday link is loaded"); return; }
 	int r = devlink_load(dir, err, sizeof err);
 	if (r < 0) { logf_("dev: %s", err); show_toast(err); return; }
 	logf_("dev: %s loaded from %s%s", devlink_name(), dir, devlink_resident() ? " (already running)" : "");
@@ -2529,15 +2532,11 @@ static void dev_start(int from_combo) {
 	        d2.battery_charging, usb_state_raw()); }
 	pspurp_remote_set_game("launcher", "launcher");
 	pspurp_remote_set_log(owner_log_line);
-	{   /* the last "storage open" acted on (any boot): a line left in host0:/pspurp-input is not run again */
-		FILE *f = fopen(REMOTE_SEQ, "r");
-		unsigned q;
-		if (f) { if (fscanf(f, "%u", &q) == 1) pspurp_remote_storage_seen(q); fclose(f); }
-	}
-	pspurp_remote_start(0);
+	remote_seq_restore();
+	pspurp_remote_start_link(1, link_hook);   /* remote input + the hello / journal copies */
 	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
 	logf_("dev: sleep: power callback %08X, no power lock (the link stops in the suspend callback)", (unsigned)pw_cb_code);
-	if (from_combo) show_toast("Developer mode on: PC control (PSPLink)");
+	if (from_combo) show_toast(devlink_kind() ? "Developer mode on: pspurp-link with shell + crash logs" : "Developer mode on: PC control (PSPLink)");
 }
 
 static void dev_toggle(const char *src);
@@ -2559,7 +2558,9 @@ static void dev_toggle(const char *src) {
 		dev_on = 0;
 		dbg_sync(0);
 		logf_("dev: off (%s)", src);
-		show_toast(devlink_loaded() ? "Developer mode off (PSPLink stays until PSPURP restarts)" : "Developer mode off");
+		/* the developer link goes with a restart (the new launcher loads the everyday link if the cable is in) */
+		if (devlink_loaded() && devlink_dev_mode()) self_restart("pspurp-return=dev", "developer mode off");
+		show_toast("Developer mode off");
 	} else {
 		devlink_set(own_dir, 1);
 		dev_on = 1;
@@ -2611,6 +2612,373 @@ static void dev_battery(void) {
 	if (d2.battery_percent >= 0) snprintf(kv, sizeof kv, "battery=%d charging=%d", d2.battery_percent, DEVICE_CHARGER(&d2) ? 1 : 0);
 	else snprintf(kv, sizeof kv, "battery=- charging=%d", DEVICE_CHARGER(&d2) ? 1 : 0);
 	pspurp_remote_set_extra(kv);
+}
+
+/* ---------------------------------------------------------------- PC link (everyday) + change journal
+ * The PC link: when the cable is in (bus-only cable watch, Settings "PC link when the cable is in", default on)
+ * the launcher loads pspurp-link in "user" mode (host0: + its own power callback, no shell / tty / crash
+ * extras) without any screen change; the top bar then says "CONNECTED TO PC" while the PC app answers on host0:.
+ * The link stays loaded until the next LoadExec; the HOME menu plugin loads it again in a game when the launcher
+ * left PSP/PSPURP/link.txt (written at a launch while the link is up and the cable in, removed otherwise).
+ * USB storage only on request (Settings "Connect as USB drive" or "storage open" from the PC); after the eject
+ * usb_disconnect_restore puts the link back on the bus.
+ *
+ * On the remote poller's thread while host0: is up (link_hook):
+ *   host0:/pspurp-hello    key=value lines (see hello_text), rewritten when something in it changed / every 10 s
+ *   host0:/pspurp-journal  a copy of PSP/PSPURP/journal.txt, rewritten after every append and on (re)connect
+ * The PC acknowledges with "<seq> journal ack <n>" in host0:/pspurp-input or a file PSP/PSPURP/journal.ack.
+ *
+ * Journal entries written here (pspurp_journal.h; the menu plugin adds its own):
+ *   play     game= start= end= secs= [active=] how=<return tag|xmb>  [end_local=]   (one per game session)
+ *   save     game= path= change=new|changed|deleted size= mtime=<FAT local YYYYMMDDhhmmss>
+ *   controls game= file= by=launcher        presets file= by=launcher
+ *   state    sort= filter= grid= badges= sounds= logo= p8= debug= link_auto= dev=   (after the user changed one)
+ * Saves are found generically: the game's saves_hint (a folder: everything in it; a file: its folder's files with
+ * the same extension when that is the game's own folder, else the files named like it), listed at the launch
+ * (PSP/PSPURP/run.txt) and again when the launcher next starts. */
+#define RUN_PATH "ms0:/PSP/PSPURP/run.txt"
+#define LINK_MARK "ms0:/PSP/PSPURP/link.txt"
+#define JR_WORK (160 * 1024)
+#define JR_MAX (128 * 1024)
+static SceUID jr_mtx = -1;
+static char *jr_work;
+static volatile unsigned jr_changes;            /* bumps with every journal change (the poller copies it) */
+static volatile int hello_dirty = 1, link_host_ok, link_hook_busy, link_failed;
+static volatile unsigned link_host_t;
+static int link_mark_on = -1;
+static void jr_lock(void) { if (jr_mtx >= 0) sceKernelWaitSema(jr_mtx, 1, NULL); }
+static void jr_unlock(void) { if (jr_mtx >= 0) sceKernelSignalSema(jr_mtx, 1); }
+static int jr_append(const char *type, const char *fields) {
+	if (usb_mode || log_block || pw_asleep) { logf_("journal: %s not written (stick busy / asleep)", type); return -1; }
+	jr_lock();
+	int r = pj_append(type, fields);
+	jr_unlock();
+	if (r > 0) { jr_changes++; hello_dirty = 1; }
+	logf_("journal: %d %s%s", r, type, fields);
+	return r;
+}
+static int link_connected(void) { return devlink_loaded() && link_host_ok && ms_now() - link_host_t < 15000; }
+
+/* --- saves listing (run.txt) --- */
+typedef struct { char path[192]; unsigned size; char mtime[16]; } SnapEnt;
+#define SNAP_MAX 256
+static SnapEnt snap_a[SNAP_MAX], snap_b[SNAP_MAX];
+static int snap_add(SnapEnt *out, int n, const char *path, const SceIoStat *s) {
+	if (n >= SNAP_MAX) return n;
+	snprintf(out[n].path, sizeof out[n].path, "%s", path);
+	out[n].size = (unsigned)s->st_size;
+	const ScePspDateTime *t = &s->sce_st_mtime;
+	snprintf(out[n].mtime, sizeof out[n].mtime, "%04d%02d%02d%02d%02d%02d", t->year, t->month, t->day, t->hour, t->minute, t->second);
+	return n + 1;
+}
+static int snap_dir(SnapEnt *out, int n, const char *dir, int depth, const char *ext, const char *stem) {
+	SceUID d = sceIoDopen(dir);
+	if (d < 0) return n;
+	SceIoDirent e;
+	memset(&e, 0, sizeof e);
+	while (n < SNAP_MAX && sceIoDread(d, &e) > 0) {
+		char p[300];
+		if (e.d_name[0] == '.') { memset(&e, 0, sizeof e); continue; }
+		snprintf(p, sizeof p, "%s/%s", dir, e.d_name);
+		if (FIO_S_ISDIR(e.d_stat.st_mode)) {
+			if (depth > 0 && !ext && !stem) n = snap_dir(out, n, p, depth - 1, NULL, NULL);
+		} else {
+			const char *dot = strrchr(e.d_name, '.');
+			int ok = (!ext || (dot && !strcasecmp(dot, ext))) && (!stem || !strncasecmp(e.d_name, stem, strlen(stem)));
+			if (ok) n = snap_add(out, n, p, &e.d_stat);
+		}
+		memset(&e, 0, sizeof e);
+	}
+	sceIoDclose(d);
+	return n;
+}
+static int snap_list(const char *hint, const char *gamedir, SnapEnt *out) {
+	if (!hint || !hint[0]) return 0;
+	char h[256];
+	snprintf(h, sizeof h, "%s", hint);
+	size_t l = strlen(h);
+	while (l > 1 && h[l - 1] == '/') h[--l] = 0;
+	SceIoStat s;
+	memset(&s, 0, sizeof s);
+	if (sceIoGetstat(h, &s) >= 0 && FIO_S_ISDIR(s.st_mode)) return snap_dir(out, 0, h, 3, NULL, NULL);
+	char *slash = strrchr(h, '/');
+	if (!slash) return 0;
+	*slash = 0;
+	const char *name = slash + 1, *dot = strrchr(name, '.');
+	if (!strcasecmp(h, gamedir)) return snap_dir(out, 0, h, 0, dot ? dot : "", NULL);
+	char stem[96];
+	snprintf(stem, sizeof stem, "%s", name);
+	char *sd = strchr(stem, '.');
+	if (sd) *sd = 0;
+	return snap_dir(out, 0, h, 0, NULL, stem);
+}
+static void game_dir_of(const Game *g, char *out, int n) { snprintf(out, n, "%s/games/%s", own_dir, g->id); }
+
+/* at the launch: game, start times, the saves as they are now */
+static void run_begin(const Game *g) {
+	char gd[300];
+	game_dir_of(g, gd, sizeof gd);
+	int n = snap_list(g->saves_hint, gd, snap_a);
+	sceIoMkdir("ms0:/PSP/PSPURP", 0777);
+	FILE *f = fopen(RUN_PATH, "w");
+	if (!f) { logf_("journal: run.txt not written"); return; }
+	fprintf(f, "game=%s\nstart=%u\nsys=%u\nhint=%s\ngamedir=%s\n", g->id, pj_unix_now(), ms_now(), g->saves_hint, gd);
+	for (int i = 0; i < n; i++) fprintf(f, "f %u %s %s\n", snap_a[i].size, snap_a[i].mtime, snap_a[i].path);
+	fclose(f);
+	sceIoSync("ms0:", 0);
+	dbg_("journal: run.txt %s, %d save files", g->id, n);
+}
+/* the next launcher start: what the session changed */
+static void run_end(const char *ret_tag) {
+	FILE *f = fopen(RUN_PATH, "r");
+	if (!f) return;
+	char line[400], id[48] = "", hint[256] = "", gd[300] = "";
+	unsigned start = 0, sys = 0;
+	int na = 0;
+	while (fgets(line, sizeof line, f)) {
+		line[strcspn(line, "\r\n")] = 0;
+		if (!strncmp(line, "game=", 5)) snprintf(id, sizeof id, "%s", line + 5);
+		else if (!strncmp(line, "start=", 6)) start = strtoul(line + 6, NULL, 10);
+		else if (!strncmp(line, "sys=", 4)) sys = strtoul(line + 4, NULL, 10);
+		else if (!strncmp(line, "hint=", 5)) snprintf(hint, sizeof hint, "%s", line + 5);
+		else if (!strncmp(line, "gamedir=", 8)) snprintf(gd, sizeof gd, "%s", line + 8);
+		else if (line[0] == 'f' && line[1] == ' ' && na < SNAP_MAX) {
+			char *p = line + 2, *e;
+			snap_a[na].size = strtoul(p, &e, 10);
+			if (*e != ' ') continue;
+			p = e + 1;
+			snprintf(snap_a[na].mtime, sizeof snap_a[na].mtime, "%.14s", p);
+			if (strlen(p) < 16) continue;
+			snprintf(snap_a[na].path, sizeof snap_a[na].path, "%s", p + 15);
+			na++;
+		}
+	}
+	fclose(f);
+	if (!id[0]) { sceIoRemove(RUN_PATH); return; }
+	int nb = snap_list(hint, gd, snap_b), saves = 0;
+	char fl[PJ_LINE_MAX];
+	for (int i = 0; i < nb; i++) {
+		int j = 0;
+		while (j < na && strcmp(snap_a[j].path, snap_b[i].path)) j++;
+		if (j < na && snap_a[j].size == snap_b[i].size && !strcmp(snap_a[j].mtime, snap_b[i].mtime)) continue;
+		fl[0] = 0;
+		pj_kv(fl, sizeof fl, "game", id);
+		pj_kv(fl, sizeof fl, "path", snap_b[i].path);
+		pj_kv(fl, sizeof fl, "change", j < na ? "changed" : "new");
+		pj_kvu(fl, sizeof fl, "size", snap_b[i].size);
+		pj_kv(fl, sizeof fl, "mtime", snap_b[i].mtime);
+		jr_append("save", fl);
+		saves++;
+	}
+	for (int j = 0; j < na; j++) {
+		int i = 0;
+		while (i < nb && strcmp(snap_a[j].path, snap_b[i].path)) i++;
+		if (i < nb) continue;
+		fl[0] = 0;
+		pj_kv(fl, sizeof fl, "game", id);
+		pj_kv(fl, sizeof fl, "path", snap_a[j].path);
+		pj_kv(fl, sizeof fl, "change", "deleted");
+		jr_append("save", fl);
+		saves++;
+	}
+	/* the session: back through the launcher (a return tag) = now; started from the XMB = the game ended
+	 * there (HOME > Quit, a crash, power off): its lastrun.log's time, if any */
+	fl[0] = 0;
+	pj_kv(fl, sizeof fl, "game", id);
+	pj_kvu(fl, sizeof fl, "start", start);
+	unsigned now = pj_unix_now(), ms = ms_now();
+	if (ret_tag) {
+		pj_kvu(fl, sizeof fl, "end", now);
+		pj_kvu(fl, sizeof fl, "secs", now > start ? now - start : 0);
+		/* the system timer stops in a sleep: the time actually played, when it is still the same power cycle */
+		if (sys && ms > sys && (ms - sys) / 1000 <= (now > start ? now - start : 0) + 5) pj_kvu(fl, sizeof fl, "active", (ms - sys) / 1000);
+		pj_kv(fl, sizeof fl, "how", ret_tag);
+	} else {
+		char lr[340];
+		SceIoStat s;
+		snprintf(lr, sizeof lr, "%s/lastrun.log", gd);
+		if (sceIoGetstat(lr, &s) >= 0) {
+			char t[16];
+			snprintf(t, sizeof t, "%04d%02d%02d%02d%02d%02d", s.sce_st_mtime.year, s.sce_st_mtime.month, s.sce_st_mtime.day,
+			         s.sce_st_mtime.hour, s.sce_st_mtime.minute, s.sce_st_mtime.second);
+			pj_kv(fl, sizeof fl, "end_local", t);
+		}
+		pj_kv(fl, sizeof fl, "how", "xmb");
+	}
+	jr_append("play", fl);
+	sceIoRemove(RUN_PATH);
+	logf_("journal: session %s ended (%s): %d save change(s)", id, ret_tag ? ret_tag : "xmb", saves);
+}
+
+/* --- launcher state (sort, filter, layout, settings) --- */
+static char jr_state_last[160];
+static unsigned jr_state_t;
+static void state_summary(char *out, int n) {
+	out[0] = 0;
+	pj_kvu(out, n, "sort", st.sort);
+	pj_kv(out, n, "filter", filter_label(st.filter));
+	pj_kvu(out, n, "grid", st.grid);
+	pj_kvu(out, n, "badges", st.badges);
+	pj_kvu(out, n, "sounds", st.sounds);
+	pj_kvu(out, n, "logo", st.logo);
+	pj_kv(out, n, "p8", st.p8_primary ? "primary" : "match");
+	pj_kvu(out, n, "debug", st.debug);
+	pj_kvu(out, n, "link_auto", st.link_auto);
+	pj_kvu(out, n, "dev", dev_on);
+}
+/* force: now (launch, USB, exit); else once it has been unchanged for 5 s */
+static void jr_state(int force) {
+	char s[160];
+	state_summary(s, sizeof s);
+	if (!jr_state_last[0]) { snprintf(jr_state_last, sizeof jr_state_last, "%s", s); return; }   /* boot: the baseline */
+	if (!strcmp(s, jr_state_last)) { jr_state_t = 0; return; }
+	if (!jr_state_t) jr_state_t = now_ms | 1;
+	if (!force && now_ms - jr_state_t < 5000) return;
+	if (jr_append("state", s) > 0) snprintf(jr_state_last, sizeof jr_state_last, "%s", s);
+	jr_state_t = 0;
+}
+
+/* --- hello + journal copy (remote poller thread) --- */
+static int hello_text(char *b, int n) {
+	int bat = scePowerGetBatteryLifePercent(), chg = scePowerIsBatteryCharging() == 1, ac = scePowerIsPowerOnline() == 1;
+	unsigned v = devlink_version();
+	jr_lock();
+	unsigned head = pj_head(), base = pj_base(), id = pj_id();
+	jr_unlock();
+	return snprintf(b, n,
+	                "pspurp-hello=1\nlauncher=%s\nlink=%u.%u\nlink_mode=%s\nrunning=launcher\ngame=-\n"
+	                "card_free_mb=%.0f\ncard_total_mb=%.0f\nbattery=%d\ncharging=%d\nac=%d\n"
+	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\nmodel=%s\ndev=%d\n",
+	                PSPURP_VERSION, v >> 8, v & 255, devlink_dev_mode() ? "dev" : "user",
+	                dev.ms_free_mb, dev.ms_total_mb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
+	                device_model_name(dev.model), dev_on);
+}
+static void link_hook(void) {
+	static unsigned hello_t, pushed_changes = 0xFFFFFFFF;
+	link_hook_busy = 1;
+	if (usb_mode || log_block || pw_hold || pw_asleep) { link_hook_busy = 0; return; }
+	unsigned t = ms_now();
+	/* when something in it changed, while the PC app is not answering (each pass: a failed host0: open returns
+	 * at once), and every 10 s (battery, the PC's "still there") */
+	if (hello_dirty || !link_host_ok || t - hello_t >= 10000) {
+		char b[640];
+		int n = hello_text(b, sizeof b), was = link_host_ok;
+		hello_dirty = 0;
+		int r = pj_put_file("host0:/pspurp-hello", b, n);
+		link_host_ok = r >= 0;
+		if (r >= 0) link_host_t = t;
+		if (link_host_ok != was) {
+			logf_("link: PC app %s (host0: hello %d)", r >= 0 ? "connected" : "gone", r);
+			if (r >= 0) pushed_changes = jr_changes - 1;   /* a (re)connect: the journal again */
+		}
+		hello_t = t;
+	}
+	if (link_host_ok && pushed_changes != jr_changes && jr_work) {
+		unsigned c = jr_changes;
+		jr_lock();
+		int r = pj_copy_to("host0:/pspurp-journal", jr_work, JR_WORK);
+		jr_unlock();
+		if (r >= 0) pushed_changes = c;
+		dbg_("link: journal copied to host0: (%d)", r);
+	}
+	link_hook_busy = 0;
+}
+static void link_hook_wait(void) { for (int i = 0; i < 100 && link_hook_busy; i++) sceKernelDelayThread(10000); }
+
+/* acks: the PC's "journal ack <n>" (host0:) or journal.ack on the card */
+static void hello_changed(void) { hello_dirty = 1; }
+static void jr_acks(unsigned a) {
+	unsigned f = 0;
+	if (!jr_work || usb_mode || log_block) return;
+	jr_lock();
+	int r = a ? pj_ack(a, jr_work, JR_WORK) : 0;
+	f = pj_ack_file(jr_work, JR_WORK);
+	jr_unlock();
+	if (a) logf_("journal: ack %u from the PC: %d entries kept", a, r);
+	if (f) logf_("journal: journal.ack %u applied", f);
+	if (a || f) { jr_changes++; hello_dirty = 1; }
+}
+
+static void journal_boot(const char *ret_tag) {
+	jr_mtx = sceKernelCreateSema("pspurp journal", 0, 1, 1, NULL);
+	jr_work = malloc(JR_WORK);
+	if (!jr_work) logf_("journal: no work buffer (acks / copies off)");
+	jr_acks(0);
+	if (jr_work) { int r = pj_trim(JR_MAX, jr_work, JR_WORK); if (r) logf_("journal: over %d KB without an ack: trimmed (%d kept)", JR_MAX / 1024, r); }
+	run_end(ret_tag);
+	jr_state(0);   /* baseline */
+	logf_("journal: id %u head %u base %u", pj_id(), pj_head(), pj_base());
+}
+
+/* PSP/PSPURP/link.txt: the HOME menu plugin loads the link into the next game */
+static void link_marker(int on) {
+	if (link_mark_on < 0) link_mark_on = path_exists(LINK_MARK);
+	if (on == link_mark_on) return;
+	if (on) {
+		FILE *f = fopen(LINK_MARK, "w");
+		if (f) { fputs("user\n# the launcher had the PC link up with the cable in: the HOME menu loads it into the game\n", f); fclose(f); }
+	} else sceIoRemove(LINK_MARK);
+	link_mark_on = on;
+}
+
+static void remote_seq_restore(void) {
+	/* the last "storage open" acted on (any boot): a line left in host0:/pspurp-input is not run again */
+	FILE *f = fopen(REMOTE_SEQ, "r");
+	unsigned q;
+	if (f) { if (fscanf(f, "%u", &q) == 1) pspurp_remote_storage_seen(q); fclose(f); }
+}
+
+static void link_start(const char *why) {
+	char err[160];
+	if (devlink_loaded() || usb_mode || link_failed) return;
+	unsigned t0 = ms_now();
+	int r = devlink_load_user(err, sizeof err);
+	if (r < 0) { link_failed = 1; logf_("link: %s (not retried until PSPURP restarts)", err); return; }
+	unsigned v = devlink_version();
+	logf_("link: pspurp-link %u.%u loaded in user mode (%s) in %u ms%s, usb %03X", v >> 8, v & 255, why, ms_now() - t0,
+	      devlink_resident() ? " (already running)" : "", sceUsbGetState());
+	pspurp_remote_set_game("launcher", "launcher");
+	remote_seq_restore();
+	pspurp_remote_start_link(0, link_hook);
+	hello_dirty = 1;
+}
+
+/* the cable watch (bus driver only) until the link is loaded */
+static void link_watch(int held) {
+	static unsigned t;
+	if (!st.link_auto || dev_on || devlink_loaded() || link_failed || usb_mode || held || starting) return;
+	if (now_ms - t < 250) return;
+	t = now_ms;
+	if (!usb_watching() && !usb_prepared()) return;
+	if (usb_state() & USB_ST_CABLE) link_start("cable in");
+}
+
+/* a restart of the launcher (developer mode switched while a link of the other kind is loaded) */
+static void self_restart(const char *tag, const char *why) {
+	logf_("restart (%s)", why);
+	jr_state(1);
+	if (lib.count) state_save(&st, &lib, state_path);
+	const char *av[2] = {own_eboot, tag};
+	char err[200];
+	usb_stop_for_restart();
+	log_flush();
+	launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+	logf_("restart failed: %s", err);
+	pspurp_remote_pause(0);
+}
+
+/* the top-bar indicator: the PC app answers over the link (same pixel pill as developer mode) */
+static void draw_link_badge(void) {
+	const char *lab = dev_on ? "PC CONTROL" : "CONNECTED TO PC";
+	float w = text_width(FACE_D, lab) + 10;
+	if (hud_right - w < hud_left && !dev_on) { lab = "CONNECTED"; w = text_width(FACE_D, lab) + 10; }
+	if (hud_right - w < hud_left) { lab = "PC"; w = text_width(FACE_D, lab) + 10; }
+	if (hud_right - w < hud_left) return;
+	float x = (int)(hud_right - w);
+	gfx_rect(x + 1, 18, w, 13, C_SHADOW);
+	gfx_rrect(x, 17, w, 13, 2, HEX(TH_SEL, 255));
+	gfx_frame(x, 17, w, 13, 1, C_EDGE, 0, 0, 0);
+	gfx_text(FACE_D, x + w / 2, baseline_mid(FACE_D, 23.5f), lab, C_ACCENT, ALIGN_CENTER);
 }
 
 static void draw_toast(void) {
@@ -2767,11 +3135,12 @@ static void handle_input(const Input *in) {
 				return;
 			}
 			if (panel_row == SR_USB_AUTO && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
-				st.usb_auto = !st.usb_auto;
+				st.link_auto = !st.link_auto;
 				sfx_play(SFX_TOGGLE);
 				state_save(&st, &lib, state_path);
-				logf_("usb: auto connect %s", st.usb_auto ? "on" : "off");
-				if (st.usb_auto) usb_auto_arm();
+				logf_("link: when the cable is in: %s", st.link_auto ? "on" : "off");
+				if (st.link_auto && !dev_on) usb_auto_arm();
+				if (!st.link_auto && devlink_loaded()) show_toast("The link stays until PSPURP restarts");
 			}
 			if (panel_row == SR_DEV && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) { sfx_play(SFX_TOGGLE); dev_toggle("settings"); }
 			if (panel_row == SR_RELOAD && (in->pressed & PSP_CTRL_CROSS)) {
@@ -2871,8 +3240,7 @@ static int power_frame(void) {
 		if (done && !devlink_loaded()) {
 			int w = usb_watch_wake();
 			if (w) logf_("usb: cable watch back after the wake (bus start %08X)", (unsigned)w);
-			else if (st.usb_auto) logf_("usb: cable watch back after the wake");
-			if (st.usb_auto) { usb_auto_cable = (usb_state() & USB_ST_CABLE) != 0; usb_auto_settle_t = now_ms | 1; }
+			else if (st.link_auto) logf_("usb: cable watch back after the wake");
 		}
 		if (done) {
 			pw_wake_t = pw_link_t = 0;
@@ -2990,8 +3358,9 @@ int main(int argc, char *argv[]) {
 		}
 	}
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
-	if (st.usb_auto) { usb_auto_arm(); logf_("usb: auto connect armed (bus only, cable %d, state %03X)", usb_auto_cable, usb_state()); }
-	if (dev_on) logf_("boot: after dev start + usb auto (%s)", st.usb_auto ? "auto on" : "auto off");
+	journal_boot(ret_tag);
+	if (st.link_auto && !dev_on) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
+	if (dev_on) logf_("boot: after dev start (link when the cable is in: %s)", st.link_auto ? "on" : "off");
 	unsigned boot_frames = 0;
 
 	while (!exit_requested) {
@@ -3000,7 +3369,7 @@ int main(int argc, char *argv[]) {
 		now_ms = ms_now();
 		Input in;
 		/* connected (USB storage, or PSPLink in developer mode): no auto sleep */
-		if ((usb_mode || devlink_loaded()) && now_ms - power_tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_ALL); power_tick_t = now_ms; }
+		if ((usb_mode || (devlink_loaded() && (dev_on || link_connected()))) && now_ms - power_tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_ALL); power_tick_t = now_ms; }
 		if (usb_mode) {
 			read_input(&in);
 			if (!usb_frame(in.pressed)) {
@@ -3026,13 +3395,14 @@ int main(int argc, char *argv[]) {
 			static unsigned t_dp;
 			if (!held && !usb_mode && now_ms - t_dp >= 2000) { t_dp = now_ms; devpower_seen = path_exists("ms0:/PSP/PSPURP/devpower.txt"); }
 		}
-		/* Connect when the cable is plugged in (Settings): the cable going from out to in, on the home screen */
-		if (st.usb_auto && !dev_on && !held && usb_auto_cable >= 0 && now_ms - usb_auto_t >= 250) {
-			usb_auto_t = now_ms;
-			int cable = (usb_state() & USB_ST_CABLE) != 0;
-			int settling = usb_auto_settle_t && now_ms - usb_auto_settle_t < 1000;   /* a cable seen now was already in */
-			if (cable && !usb_auto_cable && !settling && !panel && !starting) { usb_auto_cable = 1; usb_enter("cable"); continue; }
-			usb_auto_cable = cable;
+		/* the PC link: loaded when the cable is in (Settings "PC link when the cable is in") */
+		main_at = "link";
+		link_watch(held);
+		if (!held) {   /* journal: the PC's acks (host0: at once, journal.ack every 5 s while linked), state changes */
+			static unsigned t_ack, t_st;
+			unsigned a = pspurp_remote_journal_ack();
+			if (a || (link_connected() && now_ms - t_ack >= 5000)) { t_ack = now_ms; jr_acks(a); }
+			if (now_ms - t_st >= 500) { t_st = now_ms; jr_state(0); }
 		}
 		/* System / confirm screens: battery and charger live, not as they were when the screen opened */
 		if ((panel == P_SYSTEM || panel == P_CONFIRM) && now_ms - power_t0 >= 500) {
@@ -3083,7 +3453,7 @@ int main(int argc, char *argv[]) {
 #endif
 		if (panel) draw_panel();
 		draw_toast();
-		if (devlink_loaded() && dev_on) draw_dev_badge();
+		if (devlink_loaded() && (dev_on || link_connected())) draw_link_badge();
 		unsigned bt = now_ms - boot_t0;
 		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
 		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
@@ -3119,6 +3489,7 @@ int main(int argc, char *argv[]) {
 	usb_mode = 0;
 	log_block = 0;
 	if (lib.count) state_save(&st, &lib, state_path);
+	jr_state(1);
 	logf_("exit (HOME)");
 	log_flush();
 	covers_shutdown();

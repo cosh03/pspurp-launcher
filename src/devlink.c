@@ -13,7 +13,10 @@
 #include <stdio.h>
 #include <string.h>
 
-static int loaded, resident, kind;
+static int loaded, resident, kind = 1, devmode;
+static unsigned version;
+int devlink_dev_mode(void) { return devmode; }
+unsigned devlink_version(void) { return version; }
 int devlink_loaded(void) { return loaded; }
 int devlink_kind(void) { return kind; }
 const char *devlink_name(void) { return kind ? "pspurp-link" : "PSPLink"; }
@@ -27,14 +30,14 @@ int devlink_wanted(const char *own_dir, char *dir, int dirlen) {
 	FILE *f = fopen(p, "r");
 	if (!f) return 0;
 	char pl[200] = "ms0:/PSP/GAME/PSPLINK", ours[200] = "ms0:/PSP/GAME/PSPURPLINK";
-	kind = 0;
+	kind = 1;
 	while (fgets(line, sizeof line, f)) {
 		char *e = line + strlen(line);
 		while (e > line && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '/')) *--e = 0;
 		if (!strncmp(line, "psplink=", 8) && line[8]) snprintf(pl, sizeof pl, "%s", line + 8);
 		if (!strncmp(line, "pspurplink=", 11) && line[11]) snprintf(ours, sizeof ours, "%s", line + 11);
-		/* "link=pspurp-link": our own minimal link (pspurp-link repo) instead of PSPLink; default stays PSPLink */
-		if (!strncmp(line, "link=", 5)) kind = !strcmp(line + 5, "pspurp-link");
+		/* our own link (pspurp-link repo) by default; "link=psplink" = the old PSPLink, an explicit dev option */
+		if (!strncmp(line, "link=", 5)) kind = strcmp(line + 5, "psplink") != 0;
 	}
 	snprintf(dir, dirlen, "%s", kind ? ours : pl);
 	fclose(f);
@@ -47,25 +50,43 @@ int devlink_set(const char *own_dir, int on) {
 	if (!on) return remove(p) == 0 ? 0 : -1;
 	FILE *f = fopen(p, "w");
 	if (!f) return -1;
-	fputs("# PSPURP developer mode: the launcher loads PSPLink (PC control). Delete this file to turn it off.\n"
-	      "# link=pspurp-link loads our minimal link (ms0:/PSP/GAME/PSPURPLINK) instead of PSPLink.\n"
-	      "psplink=ms0:/PSP/GAME/PSPLINK\n", f);
+	fputs("# PSPURP developer mode: pspurp-link with its developer extras (shell, tty, crash capture). Delete this\n"
+	      "# file to turn it off. A line link=psplink loads the old PSPLink (ms0:/PSP/GAME/PSPLINK) instead.\n"
+	      "link=pspurp-link\n", f);
 	fclose(f);
 	return 0;
 }
 
-int devlink_load(const char *dir, char *err, int errlen) {
+static void read_version(SceUID id) {
+	SceKernelModuleInfo mi;
+	memset(&mi, 0, sizeof mi);
+	mi.size = sizeof mi;
+	if (sceKernelQueryModuleInfo(id, &mi) >= 0) version = (unsigned)mi.version[1] << 8 | mi.version[0];
+}
+
+static int load(const char *dir, int dev, char *err, int errlen);
+int devlink_load_user(char *err, int errlen) {
+	if (loaded) return 0;
+	kind = 1;
+	return load(DEVLINK_OURS_DIR, 0, err, errlen);
+}
+int devlink_load(const char *dir, char *err, int errlen) { return load(dir, 1, err, errlen); }
+
+static int load(const char *dir, int dev, char *err, int errlen) {
 	char prx[300], args[300];
 	if (loaded) return 0;
 	snprintf(prx, sizeof prx, "%s/%s", dir, kind ? "pspurp_link.prx" : "psplink.prx");
 	SceIoStat st;
 	if (sceIoGetstat(prx, &st) < 0) { snprintf(err, errlen, "%s not found (%s)", devlink_name(), prx); return -1; }
-	/* argv: PSPLink's EBOOT (its folder holds psplink.ini, usbhostfs.prx...), start directory */
+	/* argv: the link's EBOOT (its folder holds psplink.ini / link.ini...), start directory, "pspurp", and for
+	 * pspurp-link the mode: "user" (host0: + power callback) or "dev" (link.ini's extras) */
 	int n = snprintf(args, sizeof args, "%s/EBOOT.PBP", dir) + 1;
 	n += snprintf(args + n, sizeof args - n, "host0:/") + 1;
 	/* "pspurp": our PSPLink fork (psplink-src branch pspurp) then leaves sceKernelExitGame alone, so quitting
 	 * goes to the XMB as usual instead of resetting into PSPLink */
 	n += snprintf(args + n, sizeof args - n, "pspurp") + 1;
+	if (kind) n += snprintf(args + n, sizeof args - n, "%s", dev ? "dev" : "user") + 1;
+	devmode = dev;
 	SceUID id = sceKernelLoadModule(prx, 0, NULL);
 	if (id == (int)0x8002013B) { loaded = resident = 1; return 0; }
 	if (id < 0) {
@@ -74,9 +95,10 @@ int devlink_load(const char *dir, char *err, int errlen) {
 		loaded = 1;
 		return 0;
 	}
+	read_version(id);
 	int status = 0;
 	int r = sceKernelStartModule(id, n, args, &status, NULL);
-	/* 0x8002013B: its library is registered already = PSPLink is running (kept from before) */
+	/* 0x8002013B: its library is registered already = the link is running (kept from before) */
 	if (r == (int)0x8002013B) { sceKernelUnloadModule(id); loaded = resident = 1; return 0; }
 	if (r < 0) { snprintf(err, errlen, "%s start error %08X", devlink_name(), (unsigned)r); return r; }
 	loaded = 1;

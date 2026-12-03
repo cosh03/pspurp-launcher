@@ -177,6 +177,7 @@ int library_view(const Library *lib, int filter, int sort, int *out) {
  *   sync_stamp=<stamp>          (last_sync.json already shown after a sync)
  *   debug=<0|1>                 (Detailed logs, default 0: ms0:/PSP/PSPURP/debug.txt)
  *   logo=<0|1>                  (phoenix in the top bar, default 1)
+ *   link_auto=<0|1>             (PC link when the cable is plugged in, default 1)
  *   stver=2                     (state version: from 2 on, a saved usb_auto=0 is the user's own choice)
  *   played=<id> <unix time>     (one line per game) */
 
@@ -188,6 +189,7 @@ void state_defaults(State *st) {
 	st->usb_auto = 1;
 	st->sounds = 1;
 	st->logo = 1;
+	st->link_auto = 1;
 }
 
 int state_load(State *st, Library *lib, const char *path) {
@@ -213,6 +215,7 @@ int state_load(State *st, Library *lib, const char *path) {
 		else if (!strcmp(line, "grid")) st->grid = atoi(v) != 0;
 		else if (!strcmp(line, "debug")) st->debug = atoi(v) != 0;
 		else if (!strcmp(line, "logo")) st->logo = atoi(v) != 0;
+		else if (!strcmp(line, "link_auto")) st->link_auto = atoi(v) != 0;
 		else if (!strcmp(line, "p8_primary")) st->p8_primary = atoi(v) != 0;
 		else if (!strcmp(line, "sync_stamp")) snprintf(st->sync_stamp, sizeof st->sync_stamp, "%s", v);
 		else if (!strcmp(line, "played") && lib) {
@@ -231,9 +234,9 @@ int state_load(State *st, Library *lib, const char *path) {
 int state_save(const State *st, const Library *lib, const char *path) {
 	FILE *f = fopen(path, "w");
 	if (!f) return -1;
-	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\nsounds=%d\ngrid=%d\ndebug=%d\nsync_stamp=%s\np8_primary=%d\nlogo=%d\n",
+	fprintf(f, "stver=2\nlast=%s\nfilter=%d\nsort=%d\nbadges=%d\nusb_auto=%d\nsounds=%d\ngrid=%d\ndebug=%d\nsync_stamp=%s\np8_primary=%d\nlogo=%d\nlink_auto=%d\n",
 	        st->last, st->filter, st->sort, st->badges, st->usb_auto, st->sounds, st->grid, st->debug, st->sync_stamp,
-	        st->p8_primary, st->logo);
+	        st->p8_primary, st->logo, st->link_auto);
 	if (lib)
 		for (int i = 0; i < lib->count; i++)
 			if (lib->games[i].played) fprintf(f, "played=%s %u\n", lib->games[i].id, lib->games[i].played);

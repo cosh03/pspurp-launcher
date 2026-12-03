@@ -9,3 +9,4 @@ tests/test_library
 tests/test_flip
 tests/test_device
 local.env
+tests/test_journal

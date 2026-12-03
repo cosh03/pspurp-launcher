@@ -28,6 +28,12 @@ unsigned pspurp_remote_storage_seq(void);
 void pspurp_remote_storage_seen(unsigned seq);
 /* extra "key=value" words appended to host0:/pspurp-status (e.g. "battery=87"); "" = none */
 void pspurp_remote_set_extra(const char *kv);
+/* the launcher's everyday link (pspurp-link "user" mode, no dev.txt): the poller runs for "storage open" and
+ * "journal ack" only (no remote buttons / launches unless dev); calls hook (on the poller thread) every pass
+ * while host0: is up, for the hello / journal copies. dev = 1 also takes press / launch. */
+int pspurp_remote_start_link(int dev, void (*hook)(void));
+/* a pending "<seq> journal ack <n>" (once): n, else 0 */
+unsigned pspurp_remote_journal_ack(void);
 /* 1 while the poller runs (developer mode with dev.txt) */
 int pspurp_remote_active(void);
 /* owner detection (see pspurp_remote.c): what runs (game id or "launcher") and who writes the status */
