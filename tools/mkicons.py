@@ -2,7 +2,7 @@
 """PSPURP brand artwork for the launcher (runs on the PC, Pillow + numpy):
   assets/ICON0.PNG (144x80)  phoenix 64 at 1x + the PSPURP wordmark at 1x, on #0b0a12
   assets/PIC1.PNG  (480x272) phoenix at 3x + wordmark/tagline at 1x, on #0b0a12
-  src/logo_data.h            phoenix 32 + top-bar wordmark (13 px letters, 1x) + stacked lockup (boot splash),
+  src/logo_data.h            phoenix 32 + top-bar wordmark (17 px letters, 1x) + stacked lockup (boot splash),
                              palette-indexed (PSP ABGR palette)
 Sources: assets/brand/ (copied from the app repo's assets/brand). Pixel art: integer nearest-neighbour only."""
 from pathlib import Path
@@ -48,38 +48,42 @@ pic.alpha_composite(words, (480 - words.width - 24, 272 - words.height - 18))
 pic.convert('RGB').save(ROOT / 'assets' / 'PIC1.PNG')
 
 
-# top-bar wordmark: the brand 8x11 letters (assets/brand lockup.py F811) stretched to 8x13 by repeating one
-# straight row in each half, same colours, 1 px drop shadow + 1 px outline; drawn 1:1 (crisp, ~60 % of the 2x art)
+# top-bar wordmark: the brand 8x11 letters (assets/brand lockup.py F811) at 1.5x as a hand-made 12x17 bitmap
+# (stems/bars 3 px: each source column/row 1 or 2 px wide, R's leg redrawn as a clean diagonal), same colours,
+# 2 px dark drop shadow + 1 px outline; drawn 1:1 so it stays crisp between the 1x (11 px) and 2x (22 px) art
 F811 = {'P': ['1111111.', '11111111', '11....11', '11....11', '11....11', '11111111', '1111111.', '11......', '11......', '11......', '11......'],
         'S': ['.1111111', '11111111', '11......', '11......', '11111111', '.1111111', '......11', '......11', '......11', '11111111', '1111111.'],
         'U': ['11....11'] * 9 + ['11111111', '.111111.'],
         'R': ['1111111.', '11111111', '11....11', '11....11', '11....11', '11111111', '1111111.', '11..11..', '11...11.', '11....11', '11....11']}
-DUP = {'P': (3, 8), 'S': (3, 8), 'U': (3, 8), 'R': (3, 9)}   # rows repeated (R: below its diagonal)
+COLW = (2, 1, 1, 2, 2, 1, 1, 2)          # 8 source columns -> 12 px
+ROWH = (2, 1, 2, 1, 2, 1, 2, 2, 1, 2, 1)  # 11 source rows -> 17 px
+R_LEG = ['111...111...', '111....111..', '111.....111.', '111......111', '111......111', '111......111']
 CREAM, LAV, SHADOW, OUTLINE = (216, 198, 255), (143, 92, 255), (74, 42, 138), (20, 8, 30)
 
 
+def glyph15(c):
+    rows = []
+    for j, r in enumerate(F811[c]):
+        rows += [''.join(ch * COLW[i] for i, ch in enumerate(r))] * ROWH[j]
+    if c == 'R':
+        rows[11:] = R_LEG
+    return rows
+
+
 def topbar_wordmark():
-    word = 'PSPURP'
-    glyphs = []
-    for c in word:
-        rows = []
-        for j, r in enumerate(F811[c]):
-            rows.append(r)
-            if j in DUP[c]:
-                rows.append(r)
-        glyphs.append(rows)
-    h, w = 13, 10 * len(word) - 2
-    t = np.zeros((h, w, 4), np.uint8)
-    for k, rows in enumerate(glyphs):
-        for j, r in enumerate(rows):
+    word, gw, gh, gap, sd = 'PSPURP', 12, 17, 3, 2
+    w = len(word) * gw + (len(word) - 1) * gap
+    t = np.zeros((gh, w, 4), np.uint8)
+    for k, c in enumerate(word):
+        for j, r in enumerate(glyph15(c)):
             for i, b in enumerate(r):
                 if b == '1':
-                    t[j, 10 * k + i] = (*(CREAM if k < 3 else LAV), 255)
-    g = np.zeros((h + 3, w + 3, 4), np.uint8)
+                    t[j, k * (gw + gap) + i] = (*(CREAM if k < 3 else LAV), 255)
+    g = np.zeros((gh + sd + 2, w + sd + 2, 4), np.uint8)
     sh = t.copy(); sh[sh[..., 3] > 0, :3] = SHADOW
-    for src, o in ((sh, 2), (t, 1)):
+    for src, o in ((sh, 1 + sd), (t, 1)):
         m = src[..., 3] > 0
-        g[o:o + h, o:o + w][m] = src[m]
+        g[o:o + gh, o:o + w][m] = src[m]
     solid = g[..., 3] > 0
     ring = np.zeros_like(solid)
     for dy in (-1, 0, 1):
