@@ -2858,14 +2858,16 @@ static void card_id_read(void) {
 static int hello_text(char *b, int n) {
 	int bat = scePowerGetBatteryLifePercent(), chg = scePowerIsBatteryCharging() == 1, ac = scePowerIsPowerOnline() == 1;
 	unsigned v = devlink_version();
+	char lv[16] = "-";   /* user mode can't always query a kernel module's info */
+	if (v) snprintf(lv, sizeof lv, "%u.%u", v >> 8, v & 255);
 	jr_lock();
 	unsigned head = pj_head(), base = pj_base(), id = pj_id();
 	jr_unlock();
 	return snprintf(b, n,
-	                "pspurp-hello=1\ncard_id=%s\nlauncher=%s\nlink=%u.%u\nlink_mode=%s\nrunning=launcher\ngame=-\n"
+	                "pspurp-hello=1\ncard_id=%s\nlauncher=%s\nlink=%s\nlink_mode=%s\nrunning=launcher\ngame=-\n"
 	                "card_free_mb=%.0f\ncard_total_mb=%.0f\nbattery=%d\ncharging=%d\nac=%d\n"
 	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\nmodel=%s\ndev=%d\n",
-	                card_id, PSPURP_VERSION, v >> 8, v & 255, devlink_dev_mode() ? "dev" : "user",
+	                card_id, PSPURP_VERSION, lv, devlink_dev_mode() ? "dev" : "user",
 	                dev.ms_free_mb, dev.ms_total_mb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
 	                device_model_name(dev.model), dev_on);
 }
