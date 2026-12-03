@@ -428,7 +428,7 @@ static int tty_thread(SceSize args, void *argp) {
 		         (sceUsbGetState() & (USB_ST_ACTIVATED | USB_ST_HOST)) == (USB_ST_ACTIVATED | USB_ST_HOST);
 		if (!up) { up_t = 0; continue; }
 		if (!up_t) up_t = ms_now() | 1;
-		if (ms_now() - up_t < 1500 || (pw_woke_t && ms_now() - pw_woke_t < 2500)) continue;
+		if ((int)(ms_now() - up_t) < 1500 || (pw_woke_t && (int)(ms_now() - pw_woke_t) < 2500)) continue;   /* signed: |1 stamps */
 		if (log_tty_pos == log_head) continue;
 		log_lock();
 		unsigned from = log_tty_pos, to = log_head;
@@ -2880,7 +2880,7 @@ static void jr_state(int force) {
 	if (!jr_state_last[0]) { snprintf(jr_state_last, sizeof jr_state_last, "%s", s); return; }   /* boot: the baseline */
 	if (!strcmp(s, jr_state_last)) { jr_state_t = 0; return; }
 	if (!jr_state_t) jr_state_t = now_ms | 1;
-	if (!force && now_ms - jr_state_t < 5000) return;
+	if (!force && (int)(now_ms - jr_state_t) < 5000) return;
 	if (jr_append("state", s) > 0) snprintf(jr_state_last, sizeof jr_state_last, "%s", s);
 	jr_state_t = 0;
 }
@@ -3080,7 +3080,8 @@ static void link_nohost_watch(int held) {
 	if (!cable) { fb_rearm(); up_t = 0; answered = 0; link_nohost = 0; return; }
 	if (link_connected()) { answered = 1; link_nohost = 0; return; }
 	if (!up_t) up_t = now_ms | 1;
-	if (!answered && link_fb_armed && now_ms - up_t >= 10000 && !panel) {
+	/* signed: up_t = now_ms | 1 can be 1 ms ahead of now_ms (the unsigned difference wrapped and fired at once) */
+	if (!answered && link_fb_armed && (int)(now_ms - up_t) >= 10000 && !panel) {
 		fb_used();
 		link_nohost = 1;
 		logf_("link: no PC answered -> usb storage (usb %03X)", sceUsbGetState());
