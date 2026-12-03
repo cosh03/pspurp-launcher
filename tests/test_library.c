@@ -73,6 +73,16 @@ int main(void) {
 		state_defaults(&st2);
 		assert(st2.usb_auto == 1);
 	}
+	/* logo (phoenix in the top bar): default on (also for files without the key), an Off is kept */
+	{
+		FILE *f = fopen("/tmp/pspurp-state-test.txt", "w");
+		fputs("stver=2\nlast=love1\n", f); fclose(f);
+		assert(state_load(&st2, NULL, "/tmp/pspurp-state-test.txt") == 0 && st2.logo == 1);
+		st2.logo = 0;
+		assert(state_save(&st2, NULL, "/tmp/pspurp-state-test.txt") == 0);
+		assert(state_load(&st2, NULL, "/tmp/pspurp-state-test.txt") == 0 && st2.logo == 0);
+		assert(state_save(&st, &lib, "/tmp/pspurp-state-test.txt") == 0);
+	}
 	assert(lib.games[2].played == 5000 && lib.games[0].played == 4000);
 	n = library_view(&lib, -1, SORT_RECENT, idx);
 	assert(idx[0] == 2 && idx[1] == 0 && idx[2] == 1);

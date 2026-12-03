@@ -51,6 +51,7 @@ typedef struct {
 	char sync_stamp[48]; /* stamp of the last_sync.json already shown */
 	int p8_primary; /* settings: PICO-8 buttons: 0 match symbols (Cross = X), 1 Cross = O */
 	int debug;    /* settings: Detailed logs (the user's choice; developer mode forces it on) */
+	int logo;     /* settings: phoenix next to the top-bar wordmark (default 1; 0 = wordmark alone at the phoenix's x) */
 } State;
 void state_defaults(State *st);
 /* Reads state and the per-game played times into lib (lib may be NULL). */

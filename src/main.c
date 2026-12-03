@@ -126,8 +126,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO, P_SYNC };
-#define SETTINGS_ROWS 9
-enum { SR_BADGES, SR_SOUNDS, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
+#define SETTINGS_ROWS 10
+enum { SR_BADGES, SR_SOUNDS, SR_LOGO, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -764,14 +764,18 @@ static Texture *logo_tex(Texture *t, int *state, const unsigned char *px, const 
 }
 
 static void draw_wordmark(float alpha) {
-	static Texture t, w; static int st, sw;
+	static Texture t, w; static int st_, sw;
 	uint32_t c = HEX(0xFFFFFF, (int)(255 * alpha));
-	Texture *lt = logo_tex(&t, &st, logo_phoenix32, logo_phoenix32_pal, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H);
-	if (lt) gfx_tex(lt, 10, 8, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H, c, 0);
+	int wx = 10;   /* Settings › "Show the phoenix logo" Off: the wordmark alone, where the phoenix was */
+	if (st.logo) {
+		Texture *lt = logo_tex(&t, &st_, logo_phoenix32, logo_phoenix32_pal, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H);
+		if (lt) gfx_tex(lt, 10, 8, LOGO_PHOENIX32_W, LOGO_PHOENIX32_H, c, 0);
+		wx = 48;
+	}
 	/* brand pixel wordmark, 17 px letters (tools/mkicons.py), 1:1; letters (texture rows 1..17) centred on
 	 * the phoenix (rows 8..39) */
 	Texture *wt = logo_tex(&w, &sw, logo_wordmark, logo_wordmark_pal, LOGO_WORDMARK_W, LOGO_WORDMARK_H);
-	if (wt) gfx_tex(wt, 48, 14, LOGO_WORDMARK_W, LOGO_WORDMARK_H, c, 0);
+	if (wt) gfx_tex(wt, wx, 14, LOGO_WORDMARK_W, LOGO_WORDMARK_H, c, 0);
 }
 
 /* cold-boot splash: the stacked lockup at 2x on the brand background (#0b0a12), alpha 0..1 */
@@ -1901,12 +1905,13 @@ static void draw_panel(void) {
 		section(56, 50 + rise, "SETTINGS", a);
 		gfx_text(FACE_I, 56 + text_width(FACE_D, "SETTINGS") + 8, baseline_mid(FACE_I, 50 + rise), "v" PSPURP_VERSION, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
-		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "PICO-8 buttons", "Connect to PC",
+		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Show the phoenix logo", "PICO-8 buttons", "Connect to PC",
 		                                          "Connect when the cable is plugged in", "Developer mode (PC control)",
 		                                          "Detailed logs", "Reload library", "System"};
 		const char *HELP[SETTINGS_ROWS] = {
 			"System name on each cover.",
 			"Soft blips when you move, choose and go back.",
+			"The phoenix next to PSPURP in the top bar.",
 			st.p8_primary ? "Cross = PICO-8 O (primary), Circle = PICO-8 X."
 			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
 			"USB storage now, for syncing with PSPURP on the PC.",
@@ -1917,15 +1922,16 @@ static void draw_panel(void) {
 			"Model, firmware, CFW, battery, CFW installers.",
 		};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 58 + i * 16 + rise;
-			if (i == panel_row) sel_row(52, y, 376, 15, a);
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 7.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			float y = 58 + i * 14 + rise;   /* 10 rows of 14 px above the help line (y 210) */
+			if (i == panel_row) sel_row(52, y, 376, 14, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 7), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
+			              : i == SR_LOGO ? (st.logo ? "On" : "Off")
 			              : i == SR_USB_AUTO ? (st.usb_auto ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
 			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
 			              : i == SR_P8BTN ? (st.p8_primary ? "Primary on Cross" : "Match symbols")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 7.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 7), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
 		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
 			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 210 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
@@ -2722,6 +2728,12 @@ static void handle_input(const Input *in) {
 				st.badges = !st.badges;
 				badge_t0 = now_ms;
 				sfx_play(SFX_TOGGLE);
+				state_save(&st, &lib, state_path);
+			}
+			if (panel_row == SR_LOGO && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				st.logo = !st.logo;
+				sfx_play(SFX_TOGGLE);
+				logf_("settings: phoenix logo %s", st.logo ? "on" : "off");
 				state_save(&st, &lib, state_path);
 			}
 			if (panel_row == SR_P8BTN && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
