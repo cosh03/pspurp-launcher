@@ -2659,6 +2659,9 @@ static volatile unsigned jr_changes;            /* bumps with every journal chan
 static volatile int hello_dirty = 1, link_host_ok, link_hook_busy, link_failed;
 static volatile unsigned link_host_t;
 static int link_mark_on = -1;
+static char link_err[160];
+static int link_cable;          /* the cable, as the watch last saw it */
+static int link_fb_armed = 1;   /* USB storage fallback allowed (once per plug-in; not right after a USB restart) */
 static void jr_lock(void) { if (jr_mtx >= 0) sceKernelWaitSema(jr_mtx, 1, NULL); }
 static void jr_unlock(void) { if (jr_mtx >= 0) sceKernelSignalSema(jr_mtx, 1); }
 static int jr_append(const char *type, const char *fields) {
@@ -2969,7 +2972,7 @@ static void link_start(const char *why) {
 	if (devlink_loaded() || usb_mode || link_failed) return;
 	unsigned t0 = ms_now();
 	int r = devlink_load_user(err, sizeof err);
-	if (r < 0) { link_failed = 1; logf_("link: %s (not retried until PSPURP restarts)", err); return; }
+	if (r < 0) { link_failed = 1; snprintf(link_err, sizeof link_err, "%s", err); logf_("link: %s (not retried until PSPURP restarts)", err); return; }
 	unsigned v = devlink_version();
 	logf_("link: pspurp-link %u.%u loaded in user mode (%s) in %u ms%s, usb %03X", v >> 8, v & 255, why, ms_now() - t0,
 	      devlink_resident() ? " (already running)" : "", sceUsbGetState());
@@ -2979,14 +2982,34 @@ static void link_start(const char *why) {
 	hello_dirty = 1;
 }
 
-/* the cable watch (bus driver only) until the link is loaded */
+/* the cable watch (bus driver only) until the link is loaded. If pspurp-link is missing or does not start, the
+ * PC would see nothing on the bus: then the old USB storage connect, once per plug-in (not again after the
+ * restart that follows its eject, not again until the cable was out) */
 static void link_watch(int held) {
 	static unsigned t;
-	if (!st.link_auto || dev_on || devlink_loaded() || link_failed || usb_mode || held || starting) return;
+	if (!st.link_auto || dev_on || devlink_loaded() || usb_mode || held || starting) return;
 	if (now_ms - t < 250) return;
 	t = now_ms;
 	if (!usb_watching() && !usb_prepared()) return;
-	if (usb_state() & USB_ST_CABLE) link_start("cable in");
+	link_cable = (usb_state() & USB_ST_CABLE) != 0;
+	if (!link_cable) { link_fb_armed = 1; return; }
+	if (!link_failed) link_start("cable in");
+	if (link_failed && link_fb_armed && !panel) {
+		link_fb_armed = 0;
+		logf_("link: load failed %s -> usb storage", link_err);
+		usb_enter("link missing");
+	}
+}
+/* top bar: the link could not start (missing / broken PSP/GAME/PSPURPLINK), cable in */
+static void draw_nolink_badge(void) {
+	const char *lab = "NO PC LINK";
+	float w = text_width(FACE_D, lab) + 10;
+	if (hud_right - w < hud_left) return;
+	float x = (int)(hud_right - w);
+	gfx_rect(x + 1, 18, w, 13, C_SHADOW);
+	gfx_rrect(x, 17, w, 13, 2, HEX(TH_SEL, 255));
+	gfx_frame(x, 17, w, 13, 1, C_WARN, 0, 0, 0);
+	gfx_text(FACE_D, x + w / 2, baseline_mid(FACE_D, 23.5f), lab, C_WARN, ALIGN_CENTER);
 }
 
 /* a restart of the launcher (developer mode switched while a link of the other kind is loaded) */
@@ -3402,6 +3425,8 @@ int main(int argc, char *argv[]) {
 	}
 	dev_start(0);   /* developer mode (dev.txt): PSPLink, remote input */
 	journal_boot(ret_tag);
+	/* the restart after a USB session (or its update): no storage fallback until the cable was out */
+	if (ret_tag && (!strcmp(ret_tag, "usb") || !strcmp(ret_tag, "update"))) link_fb_armed = 0;
 	self_snapshot();   /* the plugin files as they are: a sync over the link that changes them restarts us */
 	if (st.link_auto && !dev_on) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
 	if (dev_on) logf_("boot: after dev start (link when the cable is in: %s)", st.link_auto ? "on" : "off");
@@ -3520,6 +3545,7 @@ int main(int argc, char *argv[]) {
 		if (panel) draw_panel();
 		draw_toast();
 		if (devlink_loaded() && (dev_on || link_connected())) draw_link_badge();
+		else if (link_failed && link_cable && st.link_auto && !dev_on) draw_nolink_badge();
 		unsigned bt = now_ms - boot_t0;
 		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
 		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
