@@ -9,6 +9,7 @@
 #include <pspsdk.h>
 #include <pspiofilemgr.h>
 #include <pspmodulemgr.h>
+#include <psputility.h>
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,8 +129,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO, P_SYNC };
-#define SETTINGS_ROWS 10
-enum { SR_BADGES, SR_SOUNDS, SR_LOGO, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
+#define SETTINGS_ROWS 11
+enum { SR_BADGES, SR_SOUNDS, SR_LOGO, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_CLOCK, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -354,6 +355,7 @@ static volatile unsigned pw_ev_flags[PW_EV], pw_ev_t[PW_EV], pw_ev_n;
 static volatile unsigned main_beat;
 static volatile int devpower_seen;   /* ms0:/PSP/PSPURP/devpower.txt (the menu plugin's mark, see pspurp-menu) */
 static const char *volatile main_at = "start";
+static volatile int clock_jump_s;   /* the trace thread saw the clock set (not a sleep): journalled by the main loop */
 
 static int power_cb(int unknown, int flags, void *arg) {
 	unsigned i = pw_ev_n;
@@ -447,7 +449,7 @@ static int tty_thread(SceSize args, void *argp) {
 /* power events into the log, the lock release on the switch, sleep seen by the clocks, main-loop stalls,
  * and launcher.log writes */
 static int trace_thread(SceSize args, void *argp) {
-	unsigned ev_seen = 0, beat = main_beat, beat_t = ms_now(), stall_logged = 0, clock_t = 0, gap_t = 0, gap_win = 0;
+	unsigned gap_ev = 0, ev_seen = 0, beat = main_beat, beat_t = ms_now(), stall_logged = 0, clock_t = 0, gap_t = 0, gap_win = 0;
 	long long gap_len = 0;
 	u64 rtc0 = 0;
 	unsigned sys0 = ms_now();
@@ -476,13 +478,20 @@ static int trace_thread(SceSize args, void *argp) {
 			u64 rtc = 0;
 			sceRtcGetCurrentTick(&rtc);
 			long long gap_ms = ((long long)(rtc - rtc0) - (long long)(t - sys0) * 1000) / 1000;
-			if (rtc0 && gap_ms > 2500 && !gap_t) { gap_t = t | 1; gap_win = sys0; gap_len = gap_ms; }
+			if (rtc0 && gap_ms > 2500 && !gap_t) { gap_t = t | 1; gap_win = sys0; gap_len = gap_ms; gap_ev = pw_ev_n; }
+			/* the clock set backwards (the PC's "sync clock"): no sleep can do that */
+			if (rtc0 && gap_ms < -2500) { clock_jump_s = (int)(gap_ms / 1000); logf_("clock: set back by %lld ms", -gap_ms); }
 			rtc0 = rtc;
 			sys0 = t;
 			clock_t = t;
 		}
 		if (gap_t && pw_cb_resume_t && (int)(pw_cb_resume_t - gap_win) >= 0) {
 			logf_("power: clock gap %lld ms (slept), resume callback came", gap_len);
+			gap_t = 0;
+		} else if (gap_t && t - gap_t >= 3000 && pw_ev_n == gap_ev && !pw_asleep) {
+			/* not one power event since: the clock was set (the PC's "sync clock"), not a sleep */
+			logf_("clock: set forward by %lld ms (no power event: not a sleep)", gap_len);
+			clock_jump_s = (int)(gap_len / 1000);
 			gap_t = 0;
 		} else if (gap_t && t - gap_t >= 3000) {
 			logf_("power: clock gap %lld ms (slept) but no resume callback: waking by the clock", gap_len);
@@ -535,6 +544,8 @@ static void self_restart(const char *tag, const char *why);
 static void jr_acks(unsigned remote_ack);
 static void hello_changed(void);
 static void card_id_read(void);
+static int sys_tz(void);
+static int sys_dst(void);
 
 static void set_selection(int s, unsigned dur) {
 	if (s < 0) s = 0;
@@ -1911,7 +1922,7 @@ static void draw_panel(void) {
 		gfx_text(FACE_I, 56 + text_width(FACE_D, "SETTINGS") + 8, baseline_mid(FACE_I, 50 + rise), "v" PSPURP_VERSION, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
 		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Show the phoenix logo", "PICO-8 buttons", "Connect as USB drive",
-		                                          "PC link when the cable is in", "Developer mode",
+		                                          "PC link when the cable is in", "Sync clock with PC", "Developer mode",
 		                                          "Detailed logs", "Reload library", "System"};
 		const char *HELP[SETTINGS_ROWS] = {
 			"System name on each cover.",
@@ -1921,22 +1932,23 @@ static void draw_panel(void) {
 			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
 			"USB storage now (file manager, big copies). Back to the link after Eject.",
 			"Cable in: PSPURP on your PC syncs over the link, no USB mode.",
+			"PSPURP on your PC sets the PSP's clock and time zone.",
 			"Link with shell, console and crash logs. L+R+Select.",
 			"Launcher and players log more. Always on in developer mode.",
 			"Read the library from the Memory Stick again.",
 			"Model, firmware, CFW, battery, CFW installers.",
 		};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 58 + i * 14 + rise;   /* 10 rows of 14 px above the help line (y 210) */
-			if (i == panel_row) sel_row(52, y, 376, 14, a);
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 7), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			float y = 58 + i * 13 + rise;   /* 11 rows of 13 px above the help line (y 210) */
+			if (i == panel_row) sel_row(52, y, 376, 13, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 6.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
 			              : i == SR_LOGO ? (st.logo ? "On" : "Off")
-			              : i == SR_USB_AUTO ? (st.link_auto ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
+			              : i == SR_USB_AUTO ? (st.link_auto ? "On" : "Off") : i == SR_CLOCK ? (st.clock_sync ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
 			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
 			              : i == SR_P8BTN ? (st.p8_primary ? "Primary on Cross" : "Match symbols")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 7), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 6.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
 		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
 			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 210 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
@@ -2817,7 +2829,7 @@ static void run_end(const char *ret_tag) {
 }
 
 /* --- launcher state (sort, filter, layout, settings) --- */
-static char jr_state_last[160];
+static char jr_state_last[224];
 static unsigned jr_state_t;
 static void state_summary(char *out, int n) {
 	out[0] = 0;
@@ -2830,11 +2842,14 @@ static void state_summary(char *out, int n) {
 	pj_kv(out, n, "p8", st.p8_primary ? "primary" : "match");
 	pj_kvu(out, n, "debug", st.debug);
 	pj_kvu(out, n, "link_auto", st.link_auto);
+	pj_kvu(out, n, "clock_sync", st.clock_sync);
+	{ char t[12]; snprintf(t, sizeof t, "%d", sys_tz()); pj_kv(out, n, "tz", t); }
+	pj_kvu(out, n, "dst", sys_dst());
 	pj_kvu(out, n, "dev", dev_on);
 }
 /* force: now (launch, USB, exit); else once it has been unchanged for 5 s */
 static void jr_state(int force) {
-	char s[160];
+	char s[224];
 	state_summary(s, sizeof s);
 	if (!jr_state_last[0]) { snprintf(jr_state_last, sizeof jr_state_last, "%s", s); return; }   /* boot: the baseline */
 	if (!strcmp(s, jr_state_last)) { jr_state_t = 0; return; }
@@ -2845,6 +2860,9 @@ static void jr_state(int force) {
 }
 
 /* --- hello + journal copy (remote poller thread) --- */
+/* the system time zone (minutes east of UTC) and summer time, from the system settings */
+static int sys_tz(void) { int v = 0; return sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_TIMEZONE, &v) >= 0 ? v : 0; }
+static int sys_dst(void) { int v = 0; return sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_DAYLIGHTSAVINGS, &v) >= 0 ? v : 0; }
 /* PSP/PSPURP/card-id.txt (the PC app writes it on first contact): read at start and after USB / pending */
 static char card_id[64] = "-";
 static void card_id_read(void) {
@@ -2866,10 +2884,10 @@ static int hello_text(char *b, int n) {
 	return snprintf(b, n,
 	                "pspurp-hello=1\ncard_id=%s\nlauncher=%s\nlink=%s\nlink_mode=%s\nrunning=launcher\ngame=-\n"
 	                "card_free_mb=%.0f\ncard_total_mb=%.0f\nbattery=%d\ncharging=%d\nac=%d\n"
-	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\nmodel=%s\ndev=%d\n",
+	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\ntz_offset_min=%d\ndst=%d\nclock_sync=%d\nmodel=%s\ndev=%d\n",
 	                card_id, PSPURP_VERSION, lv, devlink_dev_mode() ? "dev" : "user",
 	                dev.ms_free_mb, dev.ms_total_mb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
-	                device_model_name(dev.model), dev_on);
+	                sys_tz(), sys_dst(), st.clock_sync, device_model_name(dev.model), dev_on);
 }
 static void link_hook(void) {
 	static unsigned hello_t, pushed_changes = 0xFFFFFFFF;
@@ -3160,6 +3178,13 @@ static void handle_input(const Input *in) {
 				if (st.link_auto && !dev_on) usb_auto_arm();
 				if (!st.link_auto && devlink_loaded()) show_toast("The link stays until PSPURP restarts");
 			}
+			if (panel_row == SR_CLOCK && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				st.clock_sync = !st.clock_sync;
+				sfx_play(SFX_TOGGLE);
+				state_save(&st, &lib, state_path);   /* pspurp-link reads clock_sync= in state.txt before setting the clock */
+				logf_("settings: sync clock with PC %s", st.clock_sync ? "on" : "off");
+				hello_changed();
+			}
 			if (panel_row == SR_DEV && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) { sfx_play(SFX_TOGGLE); dev_toggle("settings"); }
 			if (panel_row == SR_RELOAD && (in->pressed & PSP_CTRL_CROSS)) {
 				covers_shutdown();
@@ -3422,6 +3447,17 @@ int main(int argc, char *argv[]) {
 			unsigned a = pspurp_remote_journal_ack();
 			if (a || (link_connected() && now_ms - t_ack >= 5000)) { t_ack = now_ms; jr_acks(a); }
 			if (now_ms - t_st >= 500) { t_st = now_ms; jr_state(0); }
+			if (clock_jump_s) {   /* the clock / time zone were set (the PC's "sync clock" through the link) */
+				char fl[96] = "", t[16];
+				snprintf(t, sizeof t, "%d", clock_jump_s);
+				clock_jump_s = 0;
+				pj_kv(fl, sizeof fl, "delta", t);
+				snprintf(t, sizeof t, "%d", sys_tz());
+				pj_kv(fl, sizeof fl, "tz", t);
+				pj_kvu(fl, sizeof fl, "dst", sys_dst());
+				jr_append("clock", fl);
+				hello_changed();
+			}
 			/* "pending apply" from the PC after a sync over the link: the files for PSP/GAME/PSPURP/ it put in
 			 * PSP/PSPURP/pending/ go into place now (as after a USB session); a new launcher / plugin = restart */
 			if (pspurp_remote_pending_apply()) {

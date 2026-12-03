@@ -362,7 +362,8 @@ every journal change and every 10 s; the launcher writes running=launcher, the H
 
     pspurp-hello=1  launcher=<ver>  [menu=<ver>]  link=<major.minor>  link_mode=user|dev
     running=launcher|game  game=<id>|-  card_free_mb  card_total_mb  battery=<%|-1>  charging=0|1  ac=0|1
-    journal_id  journal_head  journal_base  psp_time=<UTC unix>  [model=<name>]  dev=0|1
+    journal_id  journal_head  journal_base  psp_time=<UTC unix>  tz_offset_min  dst=0|1  clock_sync=0|1 (launcher)
+    card_id  [game_dir eboot (menu)]  [model=<name>]  dev=0|1
 
 **Journal** (ms0:/PSP/PSPURP/journal.txt; copy at host0:/pspurp-journal, refreshed on connect and after every
 append; format in src/pspurp_journal.h). Header `#PSPURP-JOURNAL 1 id=<unix> base=<seq> [lost=<seq>]`, then
@@ -376,7 +377,8 @@ A new `id` = history lost (rescan); `lost=` = entries up to that seq dropped (ov
 | controls | game file by=launcher/menu | details editor / HOME menu Controls |
 | presets | file by | same |
 | display | game file by=menu | HOME menu Text size (AGS display.cfg) |
-| state | sort filter grid badges sounds logo p8 debug link_auto dev | launcher, 5 s after a change (or at launch / USB / exit) |
+| state | sort filter grid badges sounds logo p8 debug link_auto clock_sync tz dst dev | launcher, 5 s after a change (or at launch / USB / exit) |
+| clock | delta=<s> tz dst | launcher: the clock was set (an RTC jump with no power event = not a sleep) |
 
 Acks: `<seq> journal ack <n>` in host0:/pspurp-input (the launcher, within 250 ms) or a file
 ms0:/PSP/PSPURP/journal.ack containing `<n>` (applied at launcher start, after a USB eject, every 5 s while linked).
@@ -384,3 +386,8 @@ Entries up to n are dropped (rewrite via journal.tmp + rename; base=n). Saves th
 per-player code: saves_hint folder = everything under it (3 levels); saves_hint file = same-extension files in the
 game's own folder, or files named like it in a shared folder (RetroArch saves, PICO-8 cdata).
 No games can be deleted or hidden on the PSP yet; when that comes it journals `game id=<id> change=deleted|hidden`.
+
+**Clock.** Settings "Sync clock with PC" (state.txt `clock_sync=1`, default on). The PC sets the clock and the time
+zone through pspurp-link's own command (kernel side), which must check `clock_sync=1` in
+PSP/GAME/PSPURP/state.txt (unless the PC marks the request manual) and act only while the launcher runs. The launcher
+tells a set clock from a sleep (an RTC jump with no power callback) and journals `clock`.

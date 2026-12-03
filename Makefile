@@ -19,7 +19,7 @@ LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLo
           -Wl,-u,sceKernelDeleteMsgPipe,-u,sceKernelSendMsgPipe,-u,sceKernelTrySendMsgPipe \
           -Wl,-u,sceKernelReceiveMsgPipe,-u,sceKernelTryReceiveMsgPipe,-u,sceKernelReferMsgPipeStatus \
           -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday,-u,sceKernelLibcTime
-LIBS = -lpspusb -lpspusbstor -lpspgu -lpspaudio -lpspctrl -lpsppower -lpsprtc -lm
+LIBS = -lpspusb -lpspusbstor -lpspgu -lpspaudio -lpspctrl -lpsppower -lpsprtc -lpsputility -lm
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSPURP

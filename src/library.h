@@ -47,6 +47,7 @@ typedef struct {
 	int badges;   /* settings: show system badges on covers */
 	int usb_auto; /* old setting (USB storage when the cable is plugged in): kept in state.txt, no longer used */
 	int link_auto; /* settings: the PC link (pspurp-link) when the cable is plugged in (default 1) */
+	int clock_sync; /* settings: the PC may set the PSP's clock + time zone over the link (default 1) */
 	int sounds;   /* settings: interface sounds (default 1) */
 	int grid;     /* home layout: 0 covers row, 1 two-row grid (Square) */
 	char sync_stamp[48]; /* stamp of the last_sync.json already shown */
