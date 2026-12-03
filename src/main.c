@@ -186,14 +186,17 @@ static SceUID log_mtx = -1, log_wr = -1;
 static unsigned ms_now(void);
 static void log_lock(void) { if (log_mtx >= 0) sceKernelWaitSema(log_mtx, 1, NULL); }
 static void log_unlock(void) { if (log_mtx >= 0) sceKernelSignalSema(log_mtx, 1); }
-static int log_file_ok(void) {
-	if (usb_mode || log_block || pw_asleep || !log_path[0]) return 0;
+static int log_file_ok(int force) {
+	if (usb_mode || log_block || !log_path[0]) return 0;
+	if (force) return 1;
+	if (pw_asleep) return 0;
 	return !pw_woke_t || ms_now() - pw_woke_t >= 1000;
 }
-/* append what launcher.log lacks; wait_ms: how long to wait for another writer (the log thread) */
-static void log_flush_wait(unsigned wait_ms) {
+/* append what launcher.log lacks; wait_ms: how long to wait for another writer (the log thread).
+ * force: also during a sleep (the power callback's own "suspending" / "resumed" lines, written at once) */
+static void log_flush_force(unsigned wait_ms, int force) {
 	static char out[LOG_RING];
-	if (log_file_pos == log_head || !log_file_ok()) return;
+	if (log_file_pos == log_head || !log_file_ok(force)) return;
 	if (log_wr >= 0) { SceUInt to = wait_ms * 1000; if (sceKernelWaitSema(log_wr, 1, &to) < 0) return; }
 	log_lock();
 	unsigned from = log_file_pos, to = log_head, n = to - from, lost = log_lost;
@@ -215,6 +218,7 @@ static void log_flush_wait(unsigned wait_ms) {
 	}
 	if (log_wr >= 0) sceKernelSignalSema(log_wr, 1);
 }
+static void log_flush_wait(unsigned wait_ms) { log_flush_force(wait_ms, 0); }
 static void log_flush(void) { log_flush_wait(500); }
 static void log_put(const char *line, int n) {
 	log_lock();
@@ -297,8 +301,11 @@ static int exit_callback(int a, int b, void *c) {
 	return 0;
 }
 /* ---------------------------------------------------------------- sleep / wake
- * power_cb runs on the "pspurp callbacks" thread (asleep in sceKernelSleepThreadCB). It only records the flags
- * and sets state; it does no Memory Stick, host0: or tty I/O. From the power switch / suspend until the wake
+ * power_cb runs on the "pspurp callbacks" thread (asleep in sceKernelSleepThreadCB). It records the flags and
+ * sets state; no host0: or tty I/O. Its only Memory Stick I/O: one synchronous launcher.log append (open + write
+ * + close) with "power: suspending" when a sleep starts and "power: resumed" at resume complete, so a PSP that
+ * dies in the sleep tells whether it went down in the suspend, the system resume or our wake code (the other
+ * lines wait in the ring as before). Not while the PC owns the stick. From the power switch / suspend until the wake
  * has settled (pw_hold): no cover or saves lookups, no input, the remote-input poller paused; launcher.log and
  * the PSPLink console wait in the ring (see logf_).
  * Developer mode, PSPLink's USB link: it must be down before the suspend (a live usbhostfs session can block
@@ -356,12 +363,17 @@ static int power_cb(int unknown, int flags, void *arg) {
 			pw_switch_t = ms_now() | 1;
 			pspurp_remote_pause(1);
 			if (devlink_loaded()) pw_usb_stop();   /* host0: polling paused above, log writes wait on pw_asleep */
+			/* written now, before returning (the ring and the log thread wait until after the wake) */
+			logf_("power: suspending (flags %08X, main loop at %s)", (unsigned)flags, main_at);
+			log_flush_force(150, 1);
 		}
 	}
 	if (flags & PSP_POWER_CB_RESUME_COMPLETE) {
 		pw_suspending = 0;
 		pw_asleep = 0;
 		pw_woke_t = pw_resume_t = pw_cb_resume_t = ms_now() | 1;
+		logf_("power: resumed (flags %08X)", (unsigned)flags);
+		log_flush_force(150, 1);
 	}
 	return 0;
 }
@@ -2047,8 +2059,53 @@ static int move_file(const char *src, const char *dst) {
 	return r;
 }
 
-/* returns 1 when a new launcher EBOOT was put in place */
-static int usb_apply_pending(void) {
+/* ---- PSPURP itself updated during the export? ----
+ * The launcher's own folder comes through pending/ (above). The HOME menu plugin and the CFW plugin lists are
+ * written in place by the PC (SEPLUGINS/): their size + modification time are noted before the export and
+ * compared after it. Any change there, or any launcher file from pending/ other than the app's manifest
+ * (pspurp.json, rewritten by every sync), restarts the launcher: the new EBOOT runs and the firmware loads the
+ * new plugin fresh, so nothing keeps running on files rewritten underneath it. Otherwise only the library is
+ * read again. */
+#define SELF_N 3
+static const char *const self_rel[SELF_N] = {"SEPLUGINS/pspurp_menu.prx", "SEPLUGINS/game.txt", "SEPLUGINS/PLUGINS.TXT"};
+static struct { int ok; SceOff size; ScePspDateTime mtime; } self_was[SELF_N];
+static void self_path(char *out, int n, int i) {
+	const char *c = strchr(own_dir, ':');
+	int dev = c ? (int)(c - own_dir) + 1 : 0;
+	snprintf(out, n, "%.*s/%s", dev, own_dir, self_rel[i]);
+}
+static void self_snapshot(void) {
+	for (int i = 0; i < SELF_N; i++) {
+		char p[340];
+		SceIoStat st;
+		memset(&st, 0, sizeof st);
+		self_path(p, sizeof p, i);
+		self_was[i].ok = sceIoGetstat(p, &st) >= 0;
+		self_was[i].size = st.st_size;
+		self_was[i].mtime = st.sce_st_mtime;
+	}
+}
+/* appends the changed names to why; returns how many changed */
+static int self_changed(char *why, int n) {
+	int k = 0;
+	for (int i = 0; i < SELF_N; i++) {
+		char p[340];
+		SceIoStat st;
+		memset(&st, 0, sizeof st);
+		self_path(p, sizeof p, i);
+		int ok = sceIoGetstat(p, &st) >= 0;
+		if (ok == self_was[i].ok && (!ok || (st.st_size == self_was[i].size &&
+		    !memcmp(&st.sce_st_mtime, &self_was[i].mtime, sizeof st.sce_st_mtime)))) continue;
+		k++;
+		int l = strlen(why);
+		snprintf(why + l, n - l, "%s%s", l ? ", " : "", strrchr(self_rel[i], '/') + 1);
+	}
+	return k;
+}
+
+/* returns 1 when PSPURP's own files came in (new EBOOT or other launcher files, not just the manifest);
+ * why (may be NULL) gets their names */
+static int usb_apply_pending_why(char *why, int wn) {
 	int new_eboot = 0;
 	SceUID d = sceIoDopen(USB_PENDING);
 	if (d >= 0) {
@@ -2073,7 +2130,11 @@ static int usb_apply_pending(void) {
 			} else sceIoRemove(dst);
 			int r = move_file(src, dst);
 			logf_("usb: pending %s -> %s: %d", names[i], dst, r);
-			if (eb && r >= 0) new_eboot = 1;
+			if (r >= 0 && strcasecmp(names[i], "pspurp.json")) {
+				new_eboot = 1;
+				int l = why ? (int)strlen(why) : 0;
+				if (why) snprintf(why + l, wn - l, "%s%s", l ? ", " : "", names[i]);
+			}
 		}
 		sceIoRmdir(USB_PENDING);
 	}
@@ -2081,6 +2142,7 @@ static int usb_apply_pending(void) {
 	sceIoSync("ms0:", 0);
 	return new_eboot;
 }
+static int usb_apply_pending(void) { return usb_apply_pending_why(NULL, 0); }
 
 static void usb_enter(const char *why) {
 	if (usb_mode) return;
@@ -2090,6 +2152,7 @@ static void usb_enter(const char *why) {
 	covers_shutdown();   /* the cover loader reads ms0: */
 	saves_quiesce();     /* so does the saves lookup thread */
 	if (usb_session_write() < 0) logf_("usb: could not write %s", USB_SESSION);
+	self_snapshot();
 	log_flush();   /* the stick goes to the PC next: the lines from here wait in the ring */
 	log_block = 1;
 	/* developer mode: the remote-input poller off host0: before PSPLink's link is stopped (it waits 1.5 s of
@@ -2161,9 +2224,13 @@ static void usb_leave(const char *why) {
 	usb_remote = 0;
 	pspurp_remote_pause(0);   /* PSPLink's link is back (developer mode) */
 	log_flush();   /* the lines kept while connected */
-	if (usb_apply_pending()) {
-		/* the PC updated the launcher: start the new one (state is saved; it comes back on the same game) */
-		logf_("usb: new launcher EBOOT, restarting");
+	char upd[160] = "";
+	int self_upd = usb_apply_pending_why(upd, sizeof upd);
+	self_upd += self_changed(upd, sizeof upd);
+	if (self_upd) {
+		/* the PC updated PSPURP itself: start the new launcher (and a freshly loaded menu plugin); state is
+		 * saved, it comes back on the same game */
+		logf_("usb: PSPURP updated (%s), restarting", upd);
 		if (lib.count) state_save(&st, &lib, state_path);
 		const char *av[2] = {own_eboot, "pspurp-return=update"};
 		char err[200];
@@ -2630,7 +2697,8 @@ int main(int argc, char *argv[]) {
 		if (!strncmp(argv[1], "pspurp-return=", 14)) ret_tag = argv[1] + 14;
 	}
 	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
-	int cold_boot = !ret_tag;   /* the brand splash only on a cold start, not on a return from a game */
+	/* the brand splash on a cold start and on the restart after an update, not on a return from a game */
+	int cold_boot = !ret_tag || !strcmp(ret_tag, "update");
 	state_defaults(&st);
 	state_load(&st, NULL, state_path);
 	now_ms = ms_now();
