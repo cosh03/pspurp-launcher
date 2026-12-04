@@ -3718,8 +3718,9 @@ int main(int argc, char *argv[]) {
 		main_at = "loop";
 		now_ms = ms_now();
 		Input in;
-		/* connected (USB storage, or PSPLink in developer mode): no auto sleep */
-		if ((usb_mode || (devlink_loaded() && (dev_on || link_connected()))) && now_ms - power_tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_ALL); power_tick_t = now_ms; }
+		/* connected (USB storage, or PSPLink in developer mode): no auto sleep; the screen may still dim and turn off
+		   (TICK_SUSPEND only resets the sleep timer, not the backlight one) */
+		if ((usb_mode || (devlink_loaded() && (dev_on || link_connected()))) && now_ms - power_tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_SUSPEND); power_tick_t = now_ms; }
 		if (usb_mode) {
 			read_input(&in);
 			if (!usb_frame(in.pressed)) {
