@@ -194,7 +194,7 @@ static int log_file_ok(int force) {
 	if (usb_mode || log_block || !log_path[0]) return 0;
 	if (force) return 1;
 	if (pw_asleep) return 0;
-	return !pw_woke_t || ms_now() - pw_woke_t >= 1000;
+	return !pw_woke_t || (int)(ms_now() - pw_woke_t) >= 1000;
 }
 /* append what launcher.log lacks; wait_ms: how long to wait for another writer (the log thread).
  * force: also during a sleep (the power callback's own "suspending" / "resumed" lines, written at once) */
@@ -488,12 +488,12 @@ static int trace_thread(SceSize args, void *argp) {
 		if (gap_t && pw_cb_resume_t && (int)(pw_cb_resume_t - gap_win) >= 0) {
 			logf_("power: clock gap %lld ms (slept), resume callback came", gap_len);
 			gap_t = 0;
-		} else if (gap_t && t - gap_t >= 3000 && pw_ev_n == gap_ev && !pw_asleep) {
+		} else if (gap_t && (int)(t - gap_t) >= 3000 && pw_ev_n == gap_ev && !pw_asleep) {
 			/* not one power event since: the clock was set (the PC's "sync clock"), not a sleep */
 			logf_("clock: set forward by %lld ms (no power event: not a sleep)", gap_len);
 			clock_jump_s = (int)(gap_len / 1000);
 			gap_t = 0;
-		} else if (gap_t && t - gap_t >= 3000) {
+		} else if (gap_t && (int)(t - gap_t) >= 3000) {
 			logf_("power: clock gap %lld ms (slept) but no resume callback: waking by the clock", gap_len);
 			pw_suspending = 0;
 			pw_asleep = 0;
@@ -507,7 +507,7 @@ static int trace_thread(SceSize args, void *argp) {
 			if ((d >= 2000 && stall_logged < 1) || (d >= 10000 && stall_logged < 2) || (d >= 30000 && stall_logged < 3)) {
 				stall_logged++;
 				logf_("stall: main loop at %s for %u ms (hold %d, asleep %d, %u ms since wake, usb %03X)", main_at, d,
-				      pw_hold, pw_asleep, pw_woke_t ? t - pw_woke_t : 0, sceUsbGetState());
+				      pw_hold, pw_asleep, pw_woke_t ? (unsigned)(int)(t - pw_woke_t) : 0, sceUsbGetState());
 			}
 		}
 		if (log_file_pos != log_head && t - log_oldest_t >= 1000) log_flush_wait(100);
@@ -3368,7 +3368,7 @@ static int power_frame(void) {
 		      devlink_launcher_owns_sleep() ? ", PSPLink link back at 1.2 s" : devlink_loaded() ? ", pspurp-link restarts its own USB" : "");
 	}
 	if (pw_wake_t) {
-		unsigned dt = now_ms - pw_wake_t;
+		int dt = (int)(now_ms - pw_wake_t);   /* signed: the stamps are ms_now() | 1, can be ahead of now_ms */
 		int done = 0;
 		if (devlink_launcher_owns_sleep()) {
 			int act = (sceUsbGetState() & USB_ST_ACTIVATED) != 0;
@@ -3388,7 +3388,7 @@ static int power_frame(void) {
 				logf_("power: PSPLink link restarted: %s", b);
 				pw_link_t = now_ms | 1;
 			}
-			done = (pw_link_t && now_ms - pw_link_t >= 1500) || dt >= 8000;
+			done = (pw_link_t && (int)(now_ms - pw_link_t) >= 1500) || dt >= 8000;
 		} else done = dt >= 1000;
 		if (done && !devlink_loaded()) {
 			int w = usb_watch_wake();
@@ -3403,7 +3403,7 @@ static int power_frame(void) {
 		}
 	}
 	/* the power switch moved but no suspend followed (10 s): everything back */
-	if (pw_switch_t && !pw_suspending && !pw_wake_t && now_ms - pw_switch_t >= 10000) {
+	if (pw_switch_t && !pw_suspending && !pw_wake_t && (int)(now_ms - pw_switch_t) >= 10000) {
 		char b[96] = "";
 		pw_switch_t = 0;
 		if (devlink_launcher_owns_sleep() && !(sceUsbGetState() & USB_ST_ACTIVATED)) usb_dev_wake(b, sizeof b);
