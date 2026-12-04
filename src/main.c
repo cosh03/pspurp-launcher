@@ -200,6 +200,25 @@ static int log_file_ok(int force) {
 	if (pw_asleep) return 0;
 	return !pw_woke_t || ms_now() - pw_woke_t >= 1000;
 }
+/* One writer at a time, and only through log_wr: the PSP's FAT driver is not safe for two handles on one file
+ * (HW 2026-12-04, ~/psp-easyrpg/fattest: 3 threads open/APPEND/close on one file lost 23% of the lines and
+ * leaked clusters; with a rename between them it left ghost directory entries, cross-linked the directory and
+ * freed another file's cluster). The log thread, the main thread and the power callback all flush here; the
+ * rotation (boot, and LOG_MAX during a session) renames under the same lock. A flush that can't get the lock
+ * in time writes nothing: the lines stay in the ring for the next one. */
+#define LOG_MAX (256 * 1024)
+static long log_fsize = -1;   /* launcher.log's size as we wrote it (-1: not looked up yet); under log_wr */
+static void log_rotate_locked(long limit) {
+	SceIoStat s;
+	char old[320];
+	if (sceIoGetstat(log_path, &s) < 0) { log_fsize = 0; return; }
+	log_fsize = (long)s.st_size;
+	if (log_fsize <= limit) return;
+	snprintf(old, sizeof old, "%s/launcher.old.log", own_dir);
+	sceIoRemove(old);
+	if (sceIoRename(log_path, old) < 0) sceIoRemove(log_path);
+	log_fsize = 0;
+}
 /* append what launcher.log lacks; wait_ms: how long to wait for another writer (the log thread).
  * force: also during a sleep (the power callback's own "suspending" / "resumed" lines, written at once) */
 static void log_flush_force(unsigned wait_ms, int force) {
@@ -212,17 +231,20 @@ static void log_flush_force(unsigned wait_ms, int force) {
 	log_lost = 0;
 	log_unlock();
 	if (n) {
+		/* the size cap: a session that runs for days never grows the log without bound (not from the power
+		 * callback: no rename in a suspend; its two lines can go over by a little) */
+		if (log_fsize < 0 || (!force && log_fsize + (long)n > LOG_MAX)) log_rotate_locked(force ? 0x7FFFFFFF : LOG_MAX - (long)n);
 		SceUID fd = sceIoOpen(log_path, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, 0777);
 		if (fd >= 0) {
 			if (lost) {
 				char m[64];
 				int k = snprintf(m, sizeof m, "(%u log bytes dropped: ring full)\n", lost);
-				sceIoWrite(fd, m, k);
+				if (sceIoWrite(fd, m, k) > 0) log_fsize += k;
 			}
-			sceIoWrite(fd, out, n);
+			if (sceIoWrite(fd, out, n) > 0) log_fsize += n;
 			sceIoClose(fd);
 			log_file_pos = to;
-		} else log_lost += lost;   /* kept: the next flush tries again */
+		} else { log_lock(); log_lost += lost; log_unlock(); }   /* kept: the next flush tries again */
 	}
 	if (log_wr >= 0) sceKernelSignalSema(log_wr, 1);
 }
@@ -256,13 +278,10 @@ static void logf_(const char *fmt, ...) {
 	line[n] = 0;
 	log_put(line, n);
 }
-static void log_rotate(void) {
-	SceIoStat s;
-	char old[320];
-	if (sceIoGetstat(log_path, &s) < 0 || s.st_size <= 64 * 1024) return;
-	snprintf(old, sizeof old, "%s/launcher.old.log", own_dir);
-	sceIoRemove(old);
-	if (sceIoRename(log_path, old) < 0) sceIoRemove(log_path);
+static void log_rotate(void) {   /* boot: over 64 KB -> launcher.old.log */
+	if (log_wr >= 0) { SceUInt to = 1000000; if (sceKernelWaitSema(log_wr, 1, &to) < 0) return; }
+	log_rotate_locked(64 * 1024);
+	if (log_wr >= 0) sceKernelSignalSema(log_wr, 1);
 }
 
 /* Detailed logs: the shared flag file ms0:/PSP/PSPURP/debug.txt (players read it too). The user's choice is
@@ -2441,6 +2460,23 @@ static void usb_leave(const char *why) {
 			if (exit_requested) sceKernelExitGame();
 		}
 	}
+	/* The stick is assigned again, but the PSP's FAT driver (fatms) did not start over: the free-cluster count
+	 * stays what it was before the PC's writes (seen 2026-12-04: the launcher showed the old free space until it
+	 * was restarted), so its allocator state survives sceIoUnassign / sceIoAssign too, and a write now could take
+	 * clusters the PC just filled. A user-mode EBOOT has no call that makes fatms re-read the FAT, so: no write
+	 * of any kind from here (log, pending files, state, journal); restart the launcher at once. The LoadExec
+	 * reboots the kernel and fatms mounts the card fresh; the new launcher finds usb_session.txt / pending/ and
+	 * finishes the session at boot (as after a HOME exit while connected). The lines since the export stay in the
+	 * RAM ring and are lost with it; the new launcher logs the restart. */
+	{
+		logf_("usb: off: restarting before any Memory Stick write (fresh FAT mount)");
+		const char *av[2] = {own_eboot, "pspurp-return=usb"};
+		char err[200];
+		usb_stop_for_restart();
+		launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+		logf_("usb: restart after the session failed (%s): carrying on with the stick as assigned", err);
+		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
+	}
 	usb_mode = 0;
 	log_block = 0;
 	usb_remote = 0;
@@ -3825,14 +3861,17 @@ int main(int argc, char *argv[]) {
 		}
 		if (starting && !held && now_ms - start_t0 >= 260) do_launch();
 	}
+	int was_usb = usb_mode;
 	if (usb_mode) usb_disconnect();   /* HOME while connected: the stick goes back before anything is written */
 	if (power_locked) { scePowerUnlock(0); power_locked = 0; }
-	usb_mode = 0;
-	log_block = 0;
-	if (lib.count) state_save(&st, &lib, state_path);
-	jr_state(1);
-	logf_("exit (HOME)");
-	log_flush();
+	if (!was_usb) {   /* after a USB session nothing is written: fatms still has its pre-session view (usb_leave) */
+		usb_mode = 0;
+		log_block = 0;
+		if (lib.count) state_save(&st, &lib, state_path);
+		jr_state(1);
+		logf_("exit (HOME)");
+		log_flush();
+	}
 	covers_shutdown();
 	gfx_term();
 	pw_cb_release();
