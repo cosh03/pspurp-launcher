@@ -8,7 +8,10 @@ int devlink_wanted(const char *own_dir, char *dir, int dirlen);
 #define DEVLINK_OURS_DIR "ms0:/PSP/GAME/PSPURPLINK"
 int devlink_load_user(char *err, int errlen);
 int devlink_dev_mode(void);        /* 1 when the loaded link runs with the developer extras (not "user") */
-unsigned devlink_version(void);    /* the loaded link's module version (major << 8 | minor), 0 unknown */
+unsigned devlink_version(void);
+/* the link's transfer progress (pspurp-link fills it; xfer_status.h) */
+struct xfer_status;
+extern struct xfer_status devlink_xs;    /* the loaded link's module version (major << 8 | minor), 0 unknown */
 int devlink_set(const char *own_dir, int on);   /* writes / removes dev.txt */
 int devlink_load(const char *dir, char *err, int errlen);
 int devlink_loaded(void);

@@ -32,6 +32,7 @@
 #include "pspurp_controls.h"
 #include "pspurp_ctl_edit.h"
 #include "pspurp_journal.h"
+#include "xfer_status.h"
 #include "logo_data.h"
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
@@ -2090,9 +2091,16 @@ static void show_error(const Game *g, const char *what, const char *path) {
 	open_panel(P_ERROR, 0);
 }
 
+static int xfer_copying(void);
+static void show_toast(const char *msg);
 static void try_start(void) {
 	Game *g = cur_game();
 	if (!g) return;
+	if (xfer_copying()) {   /* a game start would LoadExec and cut the PC's copy off */
+		sfx_play(SFX_ERROR);
+		show_toast("Wait until the copy from the PC is done");
+		return;
+	}
 	if (!g->eboot[0] || !path_exists(g->eboot)) { show_error(g, "Player missing", g->eboot); return; }
 	if (g->nargs && strchr(g->args[0], ':') && !path_exists(g->args[0])) {
 		/* folders: stat of "dir/" fails on some firmwares; try without the slash */
@@ -3127,6 +3135,144 @@ static void draw_link_badge(void) {
 	gfx_text(FACE_D, x + w / 2, baseline_mid(FACE_D, 23.5f), lab, C_ACCENT, ALIGN_CENTER);
 }
 
+/* ---------------------------------------------------------------- transfer window (pspurp-link xfer)
+ * While the PC copies files over the link (pspurp-link's batch engine), the link fills devlink_xs (xfer_status.h,
+ * its address went in the link's argv) and this window shows it on top of the home screen: what is copied (the
+ * PC's label, e.g. the game), the current file, file N of M, a bar for the file and one for the batch, MB done of
+ * the total, speed and time left, and not to unplug. "Done" stays 2.5 s, an error 6 s. The launcher's own clock
+ * times everything (the link's millisecond counter has another base). */
+static struct xfer_status xw;          /* the last consistent copy */
+static int xw_have;
+static unsigned xw_seq_seen = 0xFFFFFFFF, xw_change_t, xw_state_t, xw_last_state, xw_batch;
+static unsigned xw_sample_t;
+static unsigned long long xw_sample_done;
+static float xw_speed;                 /* bytes / s, smoothed */
+static void xfer_poll(void) {
+	const volatile struct xfer_status *s = &devlink_xs;
+#ifdef PSPURP_XFER_SCREEN_TEST   /* PPSSPP has no link: a made-up 860 MB batch of 3 files, then done */
+	{
+		static unsigned t0;
+		if (!t0) t0 = now_ms | 1;
+		int el = (int)(now_ms - t0);
+		if (el < 0) el = 0;
+		struct xfer_status *w = &devlink_xs;
+		w->magic = XS_MAGIC; w->seq += 2; w->batch = 1; w->files = 3; w->bytes = 860ULL << 20;
+		snprintf(w->label, sizeof w->label, "ARR World");
+		w->done = el < 4000 ? 0 : (unsigned long long)(el - 4000) * 5 * 1048576 / 1000;
+		if (w->done > w->bytes) w->done = w->bytes;
+		w->file_no = w->done < (2ULL << 20) ? 1 : w->done < (4ULL << 20) ? 2 : 3;
+		w->fsize = w->file_no < 3 ? 2ULL << 20 : w->bytes - (4ULL << 20);
+		w->fdone = w->file_no == 1 ? w->done : w->file_no == 2 ? w->done - (2ULL << 20) : w->done - (4ULL << 20);
+		snprintf(w->path, sizeof w->path, "ms0:/PSP/GAME/PSPURP/games/e67/game/%s", w->file_no == 3 ? "data.pak" : "cover.png");
+		w->state = el > 30000 ? XS_DONE : XS_ACTIVE;
+	}
+	if (s->magic != XS_MAGIC) return;
+#else
+	if (!devlink_loaded() || s->magic != XS_MAGIC) return;
+#endif
+	unsigned a = s->seq;
+	if (a == xw_seq_seen || (a & 1)) return;
+	struct xfer_status c;
+	memcpy(&c, (const void *)s, sizeof c);
+	if (s->seq != a) return;   /* written meanwhile: next frame */
+	xw_seq_seen = a;
+	if (c.batch != xw_batch) { xw_batch = c.batch; xw_speed = 0; xw_sample_t = now_ms; xw_sample_done = c.done; }
+	if (c.state != xw_last_state && c.state == XS_ACTIVE) { xw_speed = 0; xw_sample_t = now_ms; xw_sample_done = c.done; }
+	if (c.state != xw_last_state) { xw_last_state = c.state; xw_state_t = now_ms; logf_("xfer: %s %s (%u of %u files, %llu of %llu bytes, err %08X)",
+	                                    c.state == XS_ACTIVE ? "copying" : c.state == XS_DONE ? "done" : c.state == XS_ERROR ? "error" : "idle",
+	                                    c.label, c.file_no, c.files, c.done, c.bytes, (unsigned)c.err); }
+	xw = c;
+	xw_have = 1;
+	xw_change_t = now_ms;
+	if (c.state == XS_ACTIVE) hello_changed();   /* the PC sees the card change in the next hello */
+}
+static void xfer_speed_tick(void) {
+	if (!xw_have || xw.state != XS_ACTIVE) return;
+	int dt = (int)(now_ms - xw_sample_t);
+	if (dt < 500) return;
+	if (xw.done < xw_sample_done) {   /* a new batch / a retried file: start measuring again */
+		xw_sample_t = now_ms; xw_sample_done = xw.done; xw_speed = 0;
+		return;
+	}
+	float v = (float)(xw.done - xw_sample_done) * 1000.0f / dt;
+	xw_speed = xw_speed > 0 ? xw_speed * 0.7f + v * 0.3f : v;
+	xw_sample_t = now_ms;
+	xw_sample_done = xw.done;
+}
+static int xfer_showing(void) {
+	if (!xw_have) return 0;
+	if (xw.state == XS_ACTIVE) return 1;
+	int age = (int)(now_ms - xw_state_t);
+	return (xw.state == XS_DONE && age < 2500) || (xw.state == XS_ERROR && age < 6000);
+}
+static int xfer_copying(void) { return xw_have && xw.state == XS_ACTIVE && (int)(now_ms - xw_change_t) < 30000; }
+static void mb_text(char *out, int n, unsigned long long b) {
+	if (b >= 100ULL << 20) snprintf(out, n, "%.0f MB", b / 1048576.0);
+	else if (b >= 1ULL << 20) snprintf(out, n, "%.1f MB", b / 1048576.0);
+	else snprintf(out, n, "%.0f KB", b / 1024.0);
+}
+static void bar(float x, float y, float w, float h, float f, float a) {
+	if (f < 0) f = 0;
+	if (f > 1) f = 1;
+	gfx_rect(x, y, w, h, HEX(TH_SEL, (int)(255 * a)));
+	if (f > 0) gfx_rect(x, y, (int)(w * f + 0.5f), h, col_alpha(C_ACCENT, a));
+}
+static void draw_xfer(void) {
+	xfer_speed_tick();
+	if (!xfer_showing()) return;
+	char t[200], fit[200], a1[24], a2[24];
+	const struct xfer_status *s = &xw;
+	float a = 1;
+	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, 150));
+	unsigned acc = s->state == XS_ERROR ? TH_ERROR : TH_ACCENT;
+	card(56, 52, 423, 219, acc, a, 0);
+	const char *head = s->state == XS_DONE ? "COPIED FROM PC" : s->state == XS_ERROR ? "COPY STOPPED" : "COPYING FROM PC";
+	section(72, 70, head, a);
+	gfx_text(FACE_M, 72, baseline_mid(FACE_M, 90), text_fit(FACE_M, s->label[0] ? s->label : "Files from PSPURP on your PC", 336, fit, sizeof fit),
+	         C_TEXT, ALIGN_LEFT);
+	if (s->state == XS_DONE) {
+		snprintf(t, sizeof t, "%u file%s, ", s->file_no, s->file_no == 1 ? "" : "s");
+		mb_text(a1, sizeof a1, s->done);
+		strncat(t, a1, sizeof t - strlen(t) - 1);
+		gfx_text(FACE_S, 72, baseline_mid(FACE_S, 112), t, C_TEXT2, ALIGN_LEFT);
+		bar(72, 130, 336, 6, 1, a);
+		gfx_text(FACE_S, 72, baseline_mid(FACE_S, 150), "Done.", C_OK, ALIGN_LEFT);
+		return;
+	}
+	const char *base = strrchr(s->path, '/');
+	base = base ? base + 1 : s->path;
+	gfx_text(FACE_S, 72, baseline_mid(FACE_S, 110), text_fit(FACE_S, base[0] ? base : "Starting", 250, fit, sizeof fit), C_TEXT2, ALIGN_LEFT);
+	if (s->files) snprintf(t, sizeof t, "File %u of %u", s->file_no ? s->file_no : 1, s->files);
+	else snprintf(t, sizeof t, "File %u", s->file_no ? s->file_no : 1);
+	gfx_text(FACE_S, 408, baseline_mid(FACE_S, 110), t, C_MUTED, ALIGN_RIGHT);
+	bar(72, 120, 336, 5, s->fsize ? (float)s->fdone / (float)s->fsize : 0, a);
+	unsigned long long total = s->bytes ? s->bytes : 0;
+	bar(72, 138, 336, 9, total ? (float)s->done / (float)total : (s->fsize ? (float)s->fdone / (float)s->fsize : 0), a);
+	mb_text(a1, sizeof a1, s->done);
+	if (total) { mb_text(a2, sizeof a2, total); snprintf(t, sizeof t, "%s of %s", a1, a2); }
+	else snprintf(t, sizeof t, "%s", a1);
+	gfx_text(FACE_S, 72, baseline_mid(FACE_S, 160), t, C_TEXT2, ALIGN_LEFT);
+	if (s->state == XS_ERROR) {
+		snprintf(t, sizeof t, "Error %08X. PSPURP on your PC tries again at the next sync.", (unsigned)s->err);
+		gfx_text(FACE_S, 72, baseline_mid(FACE_S, 182), text_fit(FACE_S, t, 336, fit, sizeof fit), C_WARN, ALIGN_LEFT);
+		return;
+	}
+	t[0] = 0;
+	if ((int)(now_ms - xw_change_t) > 4000) snprintf(t, sizeof t, "Waiting for the PC\xE2\x80\xA6");
+	else if (xw_speed > 1024) {
+		mb_text(a2, sizeof a2, (unsigned long long)xw_speed);
+		int n = snprintf(t, sizeof t, "%s/s", a2);
+		if (total > s->done) {
+			unsigned left = (unsigned)((total - s->done) / xw_speed);
+			if (left >= 60) snprintf(t + n, sizeof t - n, "  \xC2\xB7  %u min %02u s left", left / 60, left % 60);
+			else snprintf(t + n, sizeof t - n, "  \xC2\xB7  %u s left", left);
+		}
+	}
+	gfx_text(FACE_S, 408, baseline_mid(FACE_S, 160), t, C_MUTED, ALIGN_RIGHT);
+	gfx_rect(72, 172, 336, 1, HEX(TH_SEL, 255));
+	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 190), "Don't unplug the cable or switch the PSP off.", C_ACCENT, ALIGN_CENTER);
+}
+
 static void draw_toast(void) {
 	if (!toast[0] || now_ms - toast_t0 > 3500) return;
 	float a = clamp01((3500 - (now_ms - toast_t0)) / 300.0f) * clamp01((now_ms - toast_t0) / 150.0f);
@@ -3555,6 +3701,7 @@ int main(int argc, char *argv[]) {
 		}
 		/* the PC link: loaded when the cable is in (Settings "PC link when the cable is in") */
 		main_at = "link";
+		xfer_poll();
 		link_watch(held);
 		link_nohost_watch(held);
 		if (!held) {   /* journal: the PC's acks (host0: at once, journal.ack every 5 s while linked), state changes */
@@ -3638,6 +3785,7 @@ int main(int argc, char *argv[]) {
 		else if (link_failed && link_cable && st.link_auto) draw_nolink_badge("NO PC LINK");
 		else if (link_nohost && link_cable && st.link_auto && devlink_loaded()) draw_nolink_badge("NO PC ANSWER");
 		unsigned bt = now_ms - boot_t0;
+		draw_xfer();   /* the PC copying files over the link: on top of everything but the splash */
 		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
 		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		main_at = "gfx_end";
