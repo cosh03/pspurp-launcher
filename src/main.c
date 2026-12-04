@@ -557,6 +557,8 @@ static void link_hook_wait(void);
 static void remote_seq_restore(void);
 static void self_restart(const char *tag, const char *why);
 static void jr_acks(unsigned remote_ack);
+static struct xfer_status xw;   /* transfer window state (tentative; defined with the window below) */
+static int xw_have;
 static void hello_changed(void);
 static void card_id_read(void);
 static int sys_tz(void);
@@ -2946,6 +2948,9 @@ static void link_hook(void) {
 	static unsigned hello_t, pushed_changes = 0xFFFFFFFF;
 	link_hook_busy = 1;
 	if (usb_mode || log_block || pw_hold || pw_asleep) { link_hook_busy = 0; return; }
+	/* a PC copy over the link: no host0: traffic next to the bulk tunnel (host0: + tunnel share the USB link; heavy
+	 * host0: use during a push dropped the connection, err 8F580007 at the PSP) */
+	if (xw_have && xw.state == XS_ACTIVE) { link_hook_busy = 0; return; }
 	unsigned t = ms_now();
 	/* when something in it changed, while the PC app is not answering (each pass: a failed host0: open returns
 	 * at once), and every 10 s (battery, the PC's "still there") */
@@ -3184,7 +3189,9 @@ static void xfer_poll(void) {
 	xw = c;
 	xw_have = 1;
 	xw_change_t = now_ms;
-	if (c.state == XS_ACTIVE) hello_changed();   /* the PC sees the card change in the next hello */
+	/* the card changed: one hello when the copy ends (NOT per update: that re-read card-id.txt every frame and
+	 * rewrote host0:/pspurp-hello every 250 ms next to the bulk tunnel, which stalled the UI and dropped transfers) */
+	if (c.state == XS_DONE || c.state == XS_ERROR) hello_dirty = 1;
 }
 static void xfer_speed_tick(void) {
 	if (!xw_have || xw.state != XS_ACTIVE) return;
