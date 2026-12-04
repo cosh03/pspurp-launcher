@@ -38,6 +38,9 @@
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
 PSP_HEAP_SIZE_KB(-2048);
+PSP_HEAP_THRESHOLD_SIZE_KB(3072);   /* this PSPSDK ignores a negative heap size: the heap is the largest free block minus
+                                     * this threshold (default 512 KB). 3 MB stay outside it, as in the players: thread
+                                     * stacks, audio, the user-mode PC link PRX */
 
 #ifndef PSPURP_VERSION
 #define PSPURP_VERSION "1.1"
