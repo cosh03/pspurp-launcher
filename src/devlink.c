@@ -8,12 +8,15 @@
  * "pspurp": our fork does not hook sceKernelExitGame, so quitting still goes to the XMB. pspsh / usbhostfs_pc on the PC connect as usual. */
 #include "devlink.h"
 #include "device.h"
+#include "xfer_status.h"
 #include <pspkernel.h>
 #include <pspiofilemgr.h>
 #include <stdio.h>
 #include <string.h>
 
 static int loaded, resident, kind = 1, devmode;
+/* pspurp-link fills this while the PC copies files over the link (its address goes in the link's argv) */
+struct xfer_status devlink_xs __attribute__((aligned(64)));
 static unsigned version;
 int devlink_dev_mode(void) { return devmode; }
 unsigned devlink_version(void) { return version; }
@@ -85,7 +88,10 @@ static int load(const char *dir, int dev, char *err, int errlen) {
 	/* "pspurp": our PSPLink fork (psplink-src branch pspurp) then leaves sceKernelExitGame alone, so quitting
 	 * goes to the XMB as usual instead of resetting into PSPLink */
 	n += snprintf(args + n, sizeof args - n, "pspurp") + 1;
-	if (kind) n += snprintf(args + n, sizeof args - n, "%s", dev ? "dev" : "user") + 1;
+	if (kind) {
+		n += snprintf(args + n, sizeof args - n, "%s", dev ? "dev" : "user") + 1;
+		n += snprintf(args + n, sizeof args - n, "status=0x%08X", (unsigned)&devlink_xs) + 1;
+	}
 	devmode = dev;
 	SceUID id = sceKernelLoadModule(prx, 0, NULL);
 	if (id == (int)0x8002013B) { loaded = resident = 1; return 0; }
