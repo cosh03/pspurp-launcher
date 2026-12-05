@@ -8,6 +8,7 @@
  * called after its stub was checked to be linked (a linked stub is "jr ra; syscall N" or a "j"). An
  * unlinked stub is left as "jr ra; nop" or points at the "not linked" syscall 0x15, and is never called. */
 #include "device.h"
+#include "launch.h"
 #include <pspkernel.h>
 #include <psploadexec_kernel.h>
 #include <psppower.h>
@@ -150,7 +151,7 @@ void device_collect(DeviceInfo *d, const char *writer, long heap_kb) {
 	struct { unsigned max_clusters, free_clusters, max_sectors, sector_size, sectors_per_cluster; } info;
 	void *p = &info;
 	memset(&info, 0, sizeof info);
-	if (sceIoDevctl("ms0:", 0x02425818, &p, sizeof p, NULL, 0) >= 0) {
+	if (sceIoDevctl(rootp("ms0:"), 0x02425818, &p, sizeof p, NULL, 0) >= 0) {
 		double cl = (double)info.sector_size * info.sectors_per_cluster;
 		d->ms_free_mb = info.free_clusters * cl / (1024.0 * 1024);
 		d->ms_total_mb = info.max_clusters * cl / (1024.0 * 1024);
@@ -191,6 +192,18 @@ int device_load_exec_apitype(int apitype, const char *file, const char *key, int
 	p.argp = path;
 	p.key = key;
 	*result = dev_sctrlKernelLoadExecVSHWithApitype(apitype, path, &p);
+	return 1;
+}
+
+int device_load_exec_apitype_args(int apitype, const char *file, const char *key, int args, void *argp, int *result) {
+	if (!device_can_load_exec_apitype()) return 0;
+	static struct SceKernelLoadExecVSHParam p;
+	memset(&p, 0, sizeof p);
+	p.size = sizeof p;
+	p.args = args;
+	p.argp = argp;
+	p.key = key;
+	*result = dev_sctrlKernelLoadExecVSHWithApitype(apitype, file, &p);
 	return 1;
 }
 

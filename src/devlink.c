@@ -7,6 +7,7 @@
  * finds psplink.ini and usbhostfs.prx in its own folder and its `reset` restarts plain PSPLink. argv[2] =
  * "pspurp": our fork does not hook sceKernelExitGame, so quitting still goes to the XMB. pspsh / usbhostfs_pc on the PC connect as usual. */
 #include "devlink.h"
+#include "launch.h"
 #include "device.h"
 #include "xfer_status.h"
 #include <pspkernel.h>
@@ -32,7 +33,9 @@ int devlink_wanted(const char *own_dir, char *dir, int dirlen) {
 	flag_path(own_dir, p, sizeof p);
 	FILE *f = fopen(p, "r");
 	if (!f) return 0;
-	char pl[200] = "ms0:/PSP/GAME/PSPLINK", ours[200] = "ms0:/PSP/GAME/PSPURPLINK";
+	char pl[200], ours[200];
+	snprintf(pl, sizeof pl, "%s", rootp("ms0:/PSP/GAME/PSPLINK"));
+	snprintf(ours, sizeof ours, "%s", rootp(DEVLINK_OURS_DIR));
 	kind = 1;
 	while (fgets(line, sizeof line, f)) {
 		char *e = line + strlen(line);
@@ -71,7 +74,7 @@ static int load(const char *dir, int dev, char *err, int errlen);
 int devlink_load_user(char *err, int errlen) {
 	if (loaded) return 0;
 	kind = 1;
-	return load(DEVLINK_OURS_DIR, 0, err, errlen);
+	return load(rootp(DEVLINK_OURS_DIR), 0, err, errlen);
 }
 int devlink_load(const char *dir, char *err, int errlen) { return load(dir, 1, err, errlen); }
 

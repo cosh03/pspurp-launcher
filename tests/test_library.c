@@ -36,6 +36,26 @@ int main(void) {
 	assert(w->sys == SYS_OTHER && !strcmp(w->title, "weird") && w->nargs == 2);
 	assert(c->sys == SYS_GBGBC && c->cover[0] == 0);
 
+	/* PSP Go internal storage: ms0: paths of the index move to ef0: (and to a longer device name) */
+	{
+		Library e;
+		assert(library_parse(&e, J, (int)strlen(J)) == LIB_OK);
+		library_rebase(&e, "ms0:/PSP/GAME/PSPURP/library/index.json");
+		assert(!e.extra && !strcmp(e.games[0].eboot, "ms0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP"));
+		library_rebase(&e, "host0:/x/index.json");
+		assert(!strcmp(e.games[0].eboot, "host0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP"));
+		library_free(&e);
+		assert(library_parse(&e, J, (int)strlen(J)) == LIB_OK);
+		library_rebase(&e, "EF0:/PSP/GAME/PSPURP/library/index.json");
+		Game *a = &e.games[0], *b = &e.games[1];
+		assert(!strcmp(a->eboot, "ef0:/PSP/GAME/PSPURP/players/easyrpg/EBOOT.PBP") && a->argv0 == a->eboot);
+		assert(!strcmp(a->args[0], "ef0:/PSP/GAME/PSPURP/games/yume-nikki"));
+		assert(!strcmp(b->argv0, "ef0:/PSP/GAME/RetroArch/EBOOT.PBP") && !strcmp(b->args[0], "ef0:/g.gba"));
+		assert(!strcmp(b->cover, "covers/goodboy.png") && !strcmp(e.games[2].eboot, "e"));
+		library_free(&e);
+		library_rebase(&e, "tests/index.json");   /* no device: nothing */
+	}
+
 	int idx[16], n;
 	n = library_view(&lib, -1, SORT_TITLE, idx);
 	assert(n == 5);

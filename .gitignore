@@ -11,3 +11,4 @@ tests/test_device
 local.env
 tests/test_journal
 tests/test_home
+tools/kernel_functions/*.prx

@@ -87,6 +87,13 @@ void device_poll_power(DeviceInfo *d);
  * is linked (only returns at all on failure), 0 when it is missing (nothing was called). */
 int device_can_load_exec_apitype(void);
 int device_load_exec_apitype(int apitype, const char *file, const char *key, int *result);
+/* the same with the caller's argv block (args bytes at argp, NUL-separated) */
+int device_load_exec_apitype_args(int apitype, const char *file, const char *key, int args, void *argp, int *result);
+/* homebrew game apitypes (ARK-4 pspinit.h): PSP_INIT_APITYPE_MS2 (Memory Stick) and PSP_INIT_APITYPE_EF2 (the PSP
+ * Go's internal storage, ef0:). An ef0: EBOOT started with the Memory Stick apitype fails after the reboot with
+ * XMB error 80010002 (file not found). */
+#define APITYPE_MS_GAME 0x141
+#define APITYPE_EF_GAME 0x152
 
 /* load + start a flash0 kernel module from user mode (KUBridge, then plain); 0 or an error code */
 int device_load_start_module(const char *path);

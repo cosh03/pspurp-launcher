@@ -35,6 +35,7 @@ static char *arena_put(char **ap, char *end, const char *s, const jtok *k) {
 void library_free(Library *lib) {
 	free(lib->games);
 	free(lib->arena);
+	free(lib->extra);
 	memset(lib, 0, sizeof *lib);
 }
 
@@ -111,7 +112,58 @@ int library_load(Library *lib, const char *path) {
 	buf[got] = 0;
 	int r = library_parse(lib, buf, (int)got);
 	free(buf);
+	if (r == LIB_OK) library_rebase(lib, path);
 	return r;
+}
+
+/* The PC app writes ms0:/ paths into index.json. A PSPURP on another device (ef0: = a PSP Go's internal storage)
+ * starts its players from there: every "ms0:" path (EBOOT, argv, saves hint) then names the device of `path`. */
+static int rebase_one(const char **f, const char *dev, int dl, char **ap, char *end) {
+	const char *s = *f;
+	if (!s || strncasecmp(s, "ms0:", 4)) return 0;
+	int l = (int)strlen(s) - 4 + dl + 1;
+	if (*ap) {
+		if (*ap + l > end) return 0;
+		memcpy(*ap, dev, dl);
+		strcpy(*ap + dl, s + 4);
+		*f = *ap;
+		*ap += l;
+	}
+	return l;
+}
+void library_rebase(Library *lib, const char *path) {
+	char dev[8];
+	int dl = 0;
+	while (path && path[dl] && path[dl] != ':' && path[dl] != '/' && dl < 6) dl++;
+	if (!path || !dl || path[dl] != ':') return;
+	for (int i = 0; i < dl; i++) dev[i] = (char)tolower((unsigned char)path[i]);
+	dev[dl++] = ':';
+	dev[dl] = 0;
+	if (!strcmp(dev, "ms0:")) return;
+	for (int pass = 0; pass < 2; pass++) {
+		char *ap = NULL, *end = NULL;
+		if (pass) {
+			if (!lib->extra) return;
+			ap = lib->extra;
+			end = lib->extra + (size_t)lib->extra_len;
+		}
+		int need = 0;
+		for (int g = 0; g < lib->count; g++) {
+			Game *G = &lib->games[g];
+			int same = G->argv0 == G->eboot;
+			need += rebase_one(&G->eboot, dev, dl, &ap, end);
+			if (same && pass) G->argv0 = G->eboot;
+			else need += rebase_one(&G->argv0, dev, dl, &ap, end);
+			need += rebase_one(&G->cover, dev, dl, &ap, end);
+			need += rebase_one(&G->saves_hint, dev, dl, &ap, end);
+			for (int m = 0; m < G->nargs; m++) need += rebase_one(&G->args[m], dev, dl, &ap, end);
+		}
+		if (!pass) {
+			if (!need) return;
+			lib->extra = malloc(need);
+			lib->extra_len = need;
+		}
+	}
 }
 
 /* ---- sorting ---- */

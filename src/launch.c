@@ -3,12 +3,14 @@
  * file) exports exitspawn_kernel = sceKernelLoadExecVSHMs2(file, {args, argp, key "game"}) run in
  * kernel mode. */
 #include "launch.h"
+#include "device.h"
 #include <pspkernel.h>
 #include <pspmodulemgr.h>
 #include <pspsdk.h>
 #include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 void exitspawn_kernel(const char *fileName, SceSize args, void *argp);
 
@@ -51,6 +53,26 @@ int path_exists(const char *p) {
 	return p && *p && stat(p, &st) == 0;
 }
 
+static char root[8] = "ms0:";
+
+void launch_root_set(const char *own_path) {
+	int n = 0;
+	while (own_path && own_path[n] && own_path[n] != ':' && own_path[n] != '/' && n < 6) n++;
+	if (!own_path || !n || own_path[n] != ':') { strcpy(root, "ms0:"); return; }
+	for (int i = 0; i < n; i++) root[i] = (char)(own_path[i] >= 'A' && own_path[i] <= 'Z' ? own_path[i] + 32 : own_path[i]);
+	root[n] = ':';
+	root[n + 1] = 0;
+}
+const char *launch_root(void) { return root; }
+const char *rootp(const char *p) {
+	static char buf[8][320];
+	static int k;
+	if (!p || strncasecmp(p, "ms0:", 4) || !strcmp(root, "ms0:")) return p;
+	char *b = buf[k++ & 7];
+	snprintf(b, sizeof buf[0], "%s%s", root, p + 4);
+	return b;
+}
+
 static int prx_loaded;
 
 static int load_prx(const char *prx) {
@@ -85,13 +107,21 @@ int launch_eboot(const char *own_dir, const char *eboot, const char *const *argv
 		n += l;
 	}
 	if (!prx_loaded) {
-		const char *dirs[2] = {own_dir, "ms0:/PSP/GAME/RetroArch"};
+		const char *dirs[2] = {own_dir, rootp("ms0:/PSP/GAME/RetroArch")};
 		int r = -1;
 		for (int i = 0; i < 2 && r < 0; i++) {
 			snprintf(prx, sizeof prx, "%s/kernel_functions.prx", dirs[i]);
 			if (path_exists(prx)) r = load_prx(prx);
 		}
 		if (r >= 0) prx_loaded = 1;
+	}
+	/* a PSP Go's internal storage (ef0:): the EBOOT must be started with the ef0 apitype, which RetroArch's
+	 * kernel_functions.prx (sceKernelLoadExecVSHMs2) never does: SystemCtrl's LoadExec with that apitype first
+	 * (PRO / ARK); PSPURP's own kernel_functions.prx does the same when this is missing */
+	if (!strncasecmp(eboot, "ef", 2)) {
+		int r = 0;
+		if (device_load_exec_apitype_args(APITYPE_EF_GAME, eboot, "game", n, argp, &r))
+			snprintf(err, errlen, "The game could not be started (ef0 error %08X).", (unsigned)r);
 	}
 	if (prx_loaded) exitspawn_kernel(eboot, n, argp);
 	/* fallback (works from user mode on some CFWs) */

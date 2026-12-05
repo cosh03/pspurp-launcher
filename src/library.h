@@ -22,13 +22,17 @@ typedef struct {
 	Game *games;
 	int count;
 	char *arena;       /* all strings */
+	char *extra;       /* paths moved to another device (library_load) */
+	int extra_len;
 } Library;
 
 enum { LIB_OK = 0, LIB_MISSING = -1, LIB_BAD = -2, LIB_NOMEM = -3 };
 
 /* Parses index.json text (len bytes). Returns LIB_*. */
 int library_parse(Library *lib, const char *text, int len);
-int library_load(Library *lib, const char *path);
+int library_load(Library *lib, const char *path);   /* + library_rebase(lib, path) */
+/* "ms0:" paths of the games (EBOOT, argv, cover) moved to the device of `path` when that is not ms0: (ef0:) */
+void library_rebase(Library *lib, const char *path);
 void library_free(Library *lib);
 int system_of(const char *name);
 const char *system_label(int sys);     /* "RPG Maker", "GBA", ... */

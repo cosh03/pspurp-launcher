@@ -125,7 +125,9 @@ Player EBOOTs carry MEMSIZE=1 (`tools/repack.sh`): with PSP_HEAP_SIZE_KB(-n) the
 about 51 MB on a PSP-2000/3000/Street; a PSP-1000 ignores the flag (about 19-22 MB).
 
 Chain-load = `kernel_functions.prx` (RetroArch's, loaded into the kernel partition) →
-`exitspawn_kernel(eboot, argsize, argp)` = `sceKernelLoadExecVSHMs2` with key "game"; argp is the
+`exitspawn_kernel(eboot, argsize, argp)` = `sceKernelLoadExecVSHMs2` with key "game" (PSPURP ships its own
+drop-in `kernel_functions.prx`, tools/kernel_functions: an `ef0:` EBOOT on a PSP Go's internal storage goes through
+`sctrlKernelLoadExecVSHWithApitype(0x152)` instead, else XMB error 80010002 after the reboot); argp is the
 NUL-separated argv. A player looks for the prx next to its own EBOOT, then in the folder of the
 return EBOOT (`PSP/GAME/PSPURP/`), then `ms0:/PSP/GAME/RetroArch/`. Fallback: user-mode
 `sceKernelLoadExec` (works on some CFWs).

@@ -7,6 +7,7 @@ ROOT=$(cd "$(dirname "$0")" && pwd)
 export PSPDEV=${PSPDEV:-/usr/local/pspdev}
 export PATH=$PSPDEV/bin:$PATH
 nice -n 19 make -j${JOBS:-6} "$@"
+make -s -C tools/kernel_functions   # PSPURP's kernel_functions.prx (ships next to the EBOOT)
 rm -rf .chk && mkdir .chk && (cd .chk && unpack-pbp ../EBOOT.PBP >/dev/null)
 python3 tools/check-imports.py .chk/DATA.PSP psp-objdump | tail -5
 ls -l EBOOT.PBP

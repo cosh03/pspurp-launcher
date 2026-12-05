@@ -30,6 +30,8 @@
 #include "sfx.h"
 #include "syncsum.h"
 #include "pspurp_controls.h"
+#define RUN_PATH rootp("ms0:/PSP/PSPURP/run.txt")
+#define LINK_MARK rootp("ms0:/PSP/PSPURP/link.txt")
 #include "pspurp_ctl_edit.h"
 #include "pspurp_journal.h"
 #include "pspurp_home.h"
@@ -294,20 +296,20 @@ static void log_rotate(void) {   /* boot: over 64 KB -> launcher.old.log */
 
 /* Detailed logs: the shared flag file ms0:/PSP/PSPURP/debug.txt (players read it too). The user's choice is
  * st.debug; developer mode forces the file on. Written as a temp file + rename, never during USB mode. */
-#define DEBUG_DIR "ms0:/PSP/PSPURP"
-#define DEBUG_FLAG DEBUG_DIR "/debug.txt"
+#define DEBUG_DIR rootp("ms0:/PSP/PSPURP")
+#define DEBUG_FLAG rootp("ms0:/PSP/PSPURP/debug.txt")
 static int dbg_user, dbg_file;
 static void dbg_sync(int dev) {
 	int want = dbg_user || dev;
 	if (want == dbg_file) return;
 	if (want) {
 		sceIoMkdir(DEBUG_DIR, 0777);
-		FILE *f = fopen(DEBUG_DIR "/debug.tmp", "w");
+		FILE *f = fopen(rootp("ms0:/PSP/PSPURP/debug.tmp"), "w");
 		if (f) {
 			fputs("# PSPURP detailed logs: the launcher and the players log more while this file exists.\n", f);
 			fclose(f);
 			sceIoRemove(DEBUG_FLAG);
-			if (sceIoRename(DEBUG_DIR "/debug.tmp", DEBUG_FLAG) >= 0) dbg_file = 1;
+			if (sceIoRename(rootp("ms0:/PSP/PSPURP/debug.tmp"), DEBUG_FLAG) >= 0) dbg_file = 1;
 		}
 	} else if (sceIoRemove(DEBUG_FLAG) >= 0 || !path_exists(DEBUG_FLAG)) dbg_file = 0;
 }
@@ -315,12 +317,12 @@ static void dbg_sync(int dev) {
  * written as a temp file + rename. pico8_buttons=match (Cross = PICO-8 X) | primary (Cross = PICO-8 O). */
 static void players_txt_write(void) {
 	sceIoMkdir(DEBUG_DIR, 0777);
-	FILE *f = fopen(DEBUG_DIR "/players.tmp", "w");
+	FILE *f = fopen(rootp("ms0:/PSP/PSPURP/players.tmp"), "w");
 	if (!f) return;
 	fprintf(f, "# PSPURP player settings (written by the launcher)\npico8_buttons=%s\n", st.p8_primary ? "primary" : "match");
 	fclose(f);
-	sceIoRemove(DEBUG_DIR "/players.txt");
-	sceIoRename(DEBUG_DIR "/players.tmp", DEBUG_DIR "/players.txt");
+	sceIoRemove(rootp("ms0:/PSP/PSPURP/players.txt"));
+	sceIoRename(rootp("ms0:/PSP/PSPURP/players.tmp"), rootp("ms0:/PSP/PSPURP/players.txt"));
 }
 #define dbg_(...) do { if (dbg_file) logf_(__VA_ARGS__); } while (0)
 
@@ -455,6 +457,8 @@ static void own_set(const char *eboot) {
 	snprintf(state_path, sizeof state_path, "%s/state.txt", own_dir);
 	snprintf(log_path, sizeof log_path, "%s/launcher.log", own_dir);
 	snprintf(lib_dir, sizeof lib_dir, "%s/library", own_dir);
+	launch_root_set(own_dir);   /* ms0:, or ef0: on a PSP Go's internal storage: PSP/PSPURP and the link live there */
+	pj_set_root(launch_root());
 	log_unlock();
 }
 /* own_eboot gone (the PC renamed / moved the folder): take <home.txt>/EBOOT.PBP if that exists. 1 = moved. */
@@ -649,7 +653,7 @@ static char link_err[160];
 static int link_fb_armed = 1;     /* USB storage fallback allowed (once per plug-in; not right after a USB restart) */
 /* the "once per plug-in" across launcher restarts (game returns, USB restarts): PSP/PSPURP/fallback.txt exists from
  * a fallback until the cable is seen out */
-#define FB_MARK "ms0:/PSP/PSPURP/fallback.txt"
+#define FB_MARK rootp("ms0:/PSP/PSPURP/fallback.txt")
 static void fb_used(void) {
 	link_fb_armed = 0;
 	FILE *f = fopen(FB_MARK, "w");
@@ -1552,7 +1556,8 @@ static void draw_howto_panel(float a, float rise) {
  * The same editor as the HOME menu's Controls page (model: pspurp_ctl_edit.c, shared with pspurp-menu): a pixel
  * PSP map (the d-pad picks a button, Cross opens its action list), then Stick mode, Preset, Save as new preset,
  * Reset to Auto / default, System shortcuts. Changes stay in memory and are written when the page closes. */
-#define CTL_DIR "ms0:/PSP/PSPURP/controls"
+#define CTL_DIR rootp("ms0:/PSP/PSPURP/controls")
+#define CTL_PRESETS rootp("ms0:/PSP/PSPURP/controls/presets.cfg")
 static int det_ctl;               /* the Controls page of the details panel is open */
 static pspurp_controls det_c;     /* the mapping being edited */
 static CtlEdit det_ed;
@@ -1591,10 +1596,10 @@ static void open_controls(const Game *g) {
 	memset(e, 0, sizeof *e);
 	snprintf(e->engine, sizeof e->engine, "%s", det_c.engine[0] ? det_c.engine : eng ? eng : "");
 	if (!strcasecmp(e->engine, "rpgmaker")) snprintf(e->engine, sizeof e->engine, "easyrpg");
-	int n = ctl_read(CTL_DIR "/presets.cfg", e->presets, CE_PRESETS_MAX);
+	int n = ctl_read(CTL_PRESETS, e->presets, CE_PRESETS_MAX);
 	e->presets_len = n > 0 ? n : 0;
 	e->presets_full = n >= CE_PRESETS_MAX - 1;
-	snprintf(p, sizeof p, CTL_DIR "/actions-%s.txt", e->engine);
+	snprintf(p, sizeof p, "%s/actions-%s.txt", CTL_DIR, e->engine);
 	e->has_actions_file = ctl_read(p, e->actions, CE_ACTIONS_MAX) > 0;
 	snprintf(p, sizeof p, "%s/controls-auto.cfg", det_dir);
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_auto(e, e->out);
@@ -1625,11 +1630,11 @@ static void ctl_leave(void) {
 	CtlEdit *e = &det_ed;
 	char p[420];
 	if (e->saved_preset) {
-		sceIoMkdir("ms0:/PSP/PSPURP", 0777);
+		sceIoMkdir(rootp("ms0:/PSP/PSPURP"), 0777);
 		sceIoMkdir(CTL_DIR, 0777);
-		int r = pspurp_controls_write_file(CTL_DIR "/presets.cfg", e->presets, e->presets_len);
+		int r = pspurp_controls_write_file(CTL_PRESETS, e->presets, e->presets_len);
 		logf_("controls: wrote %s/presets.cfg: %d (%d bytes)", CTL_DIR, r, e->presets_len);
-		if (r >= 0) { char fl[PJ_LINE_MAX] = ""; pj_kv(fl, sizeof fl, "file", CTL_DIR "/presets.cfg"); pj_kv(fl, sizeof fl, "by", "launcher"); jr_append("presets", fl); }
+		if (r >= 0) { char fl[PJ_LINE_MAX] = ""; pj_kv(fl, sizeof fl, "file", CTL_PRESETS); pj_kv(fl, sizeof fl, "by", "launcher"); jr_append("presets", fl); }
 	}
 	if (e->edits) {
 		int n = pspurp_controls_format(&det_c, 0, e->out, CE_OUT_MAX);
@@ -1642,7 +1647,7 @@ static void ctl_leave(void) {
 		if (!strcasecmp(e->engine, "retro") && e->n_rmp) {
 			n = ce_rmp_text(&det_c, e->out, CE_OUT_MAX);
 			for (int i = 0; i < e->n_rmp; i++) {
-				snprintf(p, sizeof p, "ms0:/%s", e->rmp[i]);
+				snprintf(p, sizeof p, "%s/%s", launch_root(), e->rmp[i]);
 				r = pspurp_controls_write_file(p, e->out, n);
 				logf_("controls: wrote %s: %d (%d bytes)", p, r, n);
 				if (r >= 0) { fl[0] = 0; pj_kv(fl, sizeof fl, "game", gid); pj_kv(fl, sizeof fl, "file", p); pj_kv(fl, sizeof fl, "by", "launcher"); jr_append("controls", fl); }
@@ -2171,7 +2176,7 @@ static void read_ms_space(void) {
 	void *p = &info;
 	memset(&info, 0, sizeof info);
 	ms_free[0] = 0;
-	if (sceIoDevctl("ms0:", 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
+	if (sceIoDevctl(launch_root(), 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
 	double cl = (double)info.sector_size * info.sectors_per_cluster;
 	double fr = info.free_clusters * cl / (1024.0 * 1024 * 1024), tot = info.max_clusters * cl / (1024.0 * 1024 * 1024);
 	snprintf(ms_free, sizeof ms_free, "Memory Stick  \xC2\xB7  %.1f GB free of %.1f GB", fr, tot);
@@ -2263,7 +2268,7 @@ static void do_launch(void) {
 	char err[300];
 	launch_exec(own_dir, g->eboot, argv, argc, err, sizeof err);
 	/* only here on failure */
-	sceIoRemove("ms0:/PSP/PSPURP/run.txt");
+	sceIoRemove(RUN_PATH);
 	if (sfx_init() == 0) sfx_enable(st.sounds);
 	starting = 0;
 	covers_init(&lib, lib_dir);
@@ -2328,17 +2333,17 @@ static void usb_auto_arm(void) {
  * PSP/PSPURP/usb_session.txt before the export; while it exists the PC app puts every file meant for
  * PSP/GAME/PSPURP/<name> into PSP/PSPURP/pending/<name> instead. After the export (ms0: assigned again) the
  * launcher moves them into place itself and restarts if its EBOOT changed. */
-#define USB_SESSION "ms0:/PSP/PSPURP/usb_session.txt"
-#define USB_PENDING "ms0:/PSP/PSPURP/pending"
-#define REMOTE_SEQ "ms0:/PSP/PSPURP/remote_seq.txt"   /* developer mode: last "storage open" seq handled */
+#define USB_SESSION rootp("ms0:/PSP/PSPURP/usb_session.txt")
+#define USB_PENDING rootp("ms0:/PSP/PSPURP/pending")
+#define REMOTE_SEQ rootp("ms0:/PSP/PSPURP/remote_seq.txt")   /* developer mode: last "storage open" seq handled */
 
 static int usb_session_write(void) {
-	sceIoMkdir("ms0:/PSP/PSPURP", 0777);
+	sceIoMkdir(rootp("ms0:/PSP/PSPURP"), 0777);
 	FILE *f = fopen(USB_SESSION, "w");
 	if (!f) return -1;
 	fprintf(f, "launcher-connect %lu\nwrite PSP/GAME/PSPURP/<file> as PSP/PSPURP/pending/<file>\n", (unsigned long)time(NULL));
 	int ok = fclose(f) == 0;
-	sceIoSync("ms0:", 0);
+	sceIoSync(launch_root(), 0);
 	return ok ? 0 : -1;
 }
 
@@ -2445,7 +2450,7 @@ static int usb_apply_pending_why(char *why, int wn) {
 		sceIoDclose(d);
 		for (int i = 0; i < n; i++) {
 			char src[200], dst[340], old[350];
-			snprintf(src, sizeof src, USB_PENDING "/%s", names[i]);
+			snprintf(src, sizeof src, "%s/%s", USB_PENDING, names[i]);
 			snprintf(dst, sizeof dst, "%s/%s", own_dir, names[i]);
 			int eb = !strcasecmp(names[i], "EBOOT.PBP");
 			if (eb && same_file(src, dst)) {   /* the running launcher again: nothing to restart for */
@@ -2470,13 +2475,24 @@ static int usb_apply_pending_why(char *why, int wn) {
 		sceIoRmdir(USB_PENDING);
 	}
 	sceIoRemove(USB_SESSION);
-	sceIoSync("ms0:", 0);
+	sceIoSync(launch_root(), 0);
 	return new_eboot;
 }
 static int usb_apply_pending(void) { return usb_apply_pending_why(NULL, 0); }
 
 static void usb_enter(const char *why) {
 	if (usb_mode) return;
+	if (strcmp(launch_root(), "ms0:")) {
+		/* USB storage here exports the Memory Stick (msstor), not the PSP Go's internal storage PSPURP runs from */
+		logf_("usb: not on %s (%s): USB storage only exports the Memory Stick", launch_root(), why);
+		if (!strcmp(why, "menu") || !strcmp(why, "pc request")) {
+			snprintf(err_title, sizeof err_title, "Can't connect as a USB drive");
+			snprintf(err_what, sizeof err_what, "PSPURP is on the PSP Go's internal storage.");
+			snprintf(err_path, sizeof err_path, "Use Settings \xE2\x80\xBA USB Connection on the XMB instead.");
+			open_panel(P_ERROR, 0);
+		}
+		return;
+	}
 	jr_state(1);
 	logf_("usb: connect (%s), state %03X", why, usb_state());
 	if (lib.count) state_store();
@@ -2524,7 +2540,7 @@ static void usb_enter(const char *why) {
 /* last_sync.json (PC app, last step of every sync): shown once per stamp, after USB or at start-up */
 static void sync_check(void) {
 	SyncSummary *sm = &sync_sum;
-	int r = syncsum_load(SYNCSUM_PATH, sm);
+	int r = syncsum_load(rootp(SYNCSUM_PATH), sm);
 	if (r < 0) { if (r == -2) logf_("sync: last_sync.json unreadable"); return; }
 	if (!strcmp(sm->stamp, st.sync_stamp)) return;
 	logf_("sync: summary %s: %s", sm->stamp, sm->headline);
@@ -2824,8 +2840,6 @@ static void dev_battery(void) {
  * Saves are found generically: the game's saves_hint (a folder: everything in it; a file: its folder's files with
  * the same extension when that is the game's own folder, else the files named like it), listed at the launch
  * (PSP/PSPURP/run.txt) and again when the launcher next starts. */
-#define RUN_PATH "ms0:/PSP/PSPURP/run.txt"
-#define LINK_MARK "ms0:/PSP/PSPURP/link.txt"
 #define JR_WORK (160 * 1024)
 #define JR_MAX (128 * 1024)
 static SceUID jr_mtx = -1;
@@ -2908,7 +2922,7 @@ static void run_begin(const Game *g) {
 	char gd[300];
 	game_dir_of(g, gd, sizeof gd);
 	int n = snap_list(g->saves_hint, gd, snap_a);
-	sceIoMkdir("ms0:/PSP/PSPURP", 0777);
+	sceIoMkdir(rootp("ms0:/PSP/PSPURP"), 0777);
 	FILE *f = fopen(RUN_PATH, "w");
 	if (!f) { logf_("journal: run.txt not written"); return; }
 	ScePspDateTime lt;
@@ -2918,7 +2932,7 @@ static void run_begin(const Game *g) {
 	fprintf(f, "game=%s\nstart=%u\nstart_local=%s\nsys=%u\nhint=%s\ngamedir=%s\n", g->id, pj_unix_now(), sl, ms_now(), g->saves_hint, gd);
 	for (int i = 0; i < n; i++) fprintf(f, "f %u %s %s\n", snap_a[i].size, snap_a[i].mtime, snap_a[i].path);
 	fclose(f);
-	sceIoSync("ms0:", 0);
+	sceIoSync(launch_root(), 0);
 	dbg_("journal: run.txt %s, %d save files", g->id, n);
 }
 /* the next launcher start: what the session changed */
@@ -3042,7 +3056,7 @@ static int sys_dst(void) { int v = 0; return sceUtilityGetSystemParamInt(PSP_SYS
 /* PSP/PSPURP/card-id.txt (the PC app writes it on first contact): read at start and after USB / pending */
 static char card_id[64] = "-";
 static void card_id_read(void) {
-	FILE *f = fopen("ms0:/PSP/PSPURP/card-id.txt", "r");
+	FILE *f = fopen(rootp("ms0:/PSP/PSPURP/card-id.txt"), "r");
 	char l[64] = "";
 	if (f) { if (!fgets(l, sizeof l, f)) l[0] = 0; fclose(f); }
 	l[strcspn(l, "\r\n \t")] = 0;
@@ -3058,7 +3072,7 @@ static void card_space(long *free_mb, long *total_mb, unsigned *free_cl, unsigne
 	memset(&info, 0, sizeof info);
 	*free_mb = *total_mb = -1;
 	*free_cl = *cl_kb = 0;
-	if (sceIoDevctl("ms0:", 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
+	if (sceIoDevctl(launch_root(), 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
 	double cl = (double)info.sector_size * info.sectors_per_cluster;
 	*cl_kb = (unsigned)(cl / 1024);
 	*free_cl = info.free_clusters;
@@ -3154,7 +3168,7 @@ static void clean_new_files(const char *dir) {
 }
 static void journal_boot(const char *ret_tag) {
 	clean_new_files(own_dir);
-	clean_new_files("ms0:/PSP/PSPURP");
+	clean_new_files(rootp("ms0:/PSP/PSPURP"));
 	clean_new_files(CTL_DIR);
 	jr_mtx = sceKernelCreateSema("pspurp journal", 0, 1, 1, NULL);
 	jr_work = malloc(JR_WORK);
@@ -3308,7 +3322,7 @@ static void xfer_poll(void) {
 		w->file_no = w->done < (2ULL << 20) ? 1 : w->done < (4ULL << 20) ? 2 : 3;
 		w->fsize = w->file_no < 3 ? 2ULL << 20 : w->bytes - (4ULL << 20);
 		w->fdone = w->file_no == 1 ? w->done : w->file_no == 2 ? w->done - (2ULL << 20) : w->done - (4ULL << 20);
-		snprintf(w->path, sizeof w->path, "ms0:/PSP/GAME/PSPURP/games/e67/game/%s", w->file_no == 3 ? "data.pak" : "cover.png");
+		snprintf(w->path, sizeof w->path, "%s/games/e67/game/%s", own_dir, w->file_no == 3 ? "data.pak" : "cover.png");
 		w->state = el > 30000 ? XS_DONE : XS_ACTIVE;
 	}
 	if (s->magic != XS_MAGIC) return;
@@ -3811,7 +3825,7 @@ int main(int argc, char *argv[]) {
 	dbg_user = st.debug;
 	dbg_file = path_exists(DEBUG_FLAG);
 	dbg_sync(dev_on);
-	if (!path_exists(DEBUG_DIR "/players.txt")) players_txt_write();
+	if (!path_exists(rootp("ms0:/PSP/PSPURP/players.txt"))) players_txt_write();
 	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
 	saves_start();
 	if (path_exists(USB_SESSION) || path_exists(USB_PENDING)) {   /* a session that ended without the launcher (HOME, power) */
@@ -3890,10 +3904,10 @@ int main(int argc, char *argv[]) {
 		if (devlink_loaded() && !starting && !held) { dev_battery(); dev_storage(); }
 		{   /* the menu plugin's developer-mode power mark, looked up every 2 s */
 			static unsigned t_dp;
-			if (!held && !usb_mode && now_ms - t_dp >= 2000) { t_dp = now_ms; devpower_seen = path_exists("ms0:/PSP/PSPURP/devpower.txt"); }
+			if (!held && !usb_mode && now_ms - t_dp >= 2000) { t_dp = now_ms; devpower_seen = path_exists(rootp("ms0:/PSP/PSPURP/devpower.txt")); }
 #ifdef PSPURP_SELF_RESTART_TEST   /* PPSSPP has no link / USB: ms0:/PSP/PSPURP/test-restart.txt = a self-restart (moved-folder test) */
 			{ static unsigned t_tr; if (!usb_mode && now_ms - t_tr >= 1000) { t_tr = now_ms;
-				if (path_exists("ms0:/PSP/PSPURP/test-restart.txt")) { sceIoRemove("ms0:/PSP/PSPURP/test-restart.txt"); self_restart("pspurp-return=update", "test: test-restart.txt"); } } }
+				if (path_exists(rootp("ms0:/PSP/PSPURP/test-restart.txt"))) { sceIoRemove(rootp("ms0:/PSP/PSPURP/test-restart.txt")); self_restart("pspurp-return=update", "test: test-restart.txt"); } } }
 #endif
 		}
 		/* the PC link: loaded when the cable is in (Settings "PC link when the cable is in") */
