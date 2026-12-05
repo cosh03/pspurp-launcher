@@ -35,6 +35,8 @@
 #include "pspurp_home.h"
 #include "xfer_status.h"
 #include "logo_data.h"
+#include "cardio.h"
+#define CARD_WARN_FREE_MB 4   /* less free than this at boot: the repair message */
 
 PSP_MODULE_INFO("PSPURPLauncher", 0, 1, 0);
 PSP_MAIN_THREAD_ATTR(THREAD_ATTR_USER | THREAD_ATTR_VFPU);
@@ -327,6 +329,7 @@ static int exit_callback(int a, int b, void *c) {
 	exit_requested = 1;
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
 	pw_cb_release();
+	cardio_lock(5000);   /* never quit in the middle of a card write; kept: nothing else starts one now */
 	sceKernelExitGame();
 	return 0;
 }
@@ -502,6 +505,7 @@ static void home_note(void) {
 	if (r < 0) sceIoRemove(tmp);
 }
 static int callback_thread(SceSize args, void *argp) {
+	cardio_set_try_thread(sceKernelGetThreadId());   /* power callback writes: only when the card lock is free at once */
 	int cbid = sceKernelCreateCallback("pspurp exit", exit_callback, NULL);
 	sceKernelRegisterExitCallback(cbid);
 	pw_cb_uid = sceKernelCreateCallback("pspurp power", power_cb, NULL);
@@ -601,6 +605,13 @@ static int trace_thread(SceSize args, void *argp) {
 				stall_logged++;
 				logf_("stall: main loop at %s for %u ms (hold %d, asleep %d, %u ms since wake, usb %03X)", main_at, d,
 				      pw_hold, pw_asleep, pw_woke_t ? (unsigned)(int)(t - pw_woke_t) : 0, sceUsbGetState());
+			}
+		}
+		{   /* card writes the guard refused (cardio.c) */
+			static unsigned rm, rb;
+			if (rm != cardio_refused_mem || rb != cardio_refused_busy) {
+				rm = cardio_refused_mem; rb = cardio_refused_busy;
+				logf_("card: writes refused: %u low memory (lowest %u KB free), %u lock busy", rm, cardio_low_kb, rb);
 			}
 		}
 		if (log_file_pos != log_head && t - log_oldest_t >= 1000) log_flush_wait(100);
@@ -3698,7 +3709,43 @@ static void log_modules(void) {
 }
 
 /* ---------------------------------------------------------------- main */
+/* ---------------------------------------------------------------- memory stick repair needed
+ * The FAT driver can leave every free cluster in one orphaned chain (a write that broke inside it: 2026-12-04/05).
+ * After the next boot the PSP counts the FAT and finds (almost) nothing free, though the files are as small as
+ * before. A card that is really full looks the same here, so the message says both; the PC app's check tells them
+ * apart (lost space = used clusters no file accounts for) and its Repair (USB drive mode) gets the space back. */
+static int card_warn;
+static void card_check_lost(void) {
+#ifdef PSPURP_CARD_WARN_TEST   /* PPSSPP: the host's free space; this build shows the message anyway */
+	dev.ms_free_mb = 0.03;
+	if (dev.ms_total_mb <= 0) dev.ms_total_mb = 3828;
+#endif
+	if (dev.ms_total_mb <= 0 || dev.ms_free_mb >= CARD_WARN_FREE_MB) return;
+	card_warn = 1;
+	logf_("card: only %.1f MB free of %.0f MB: full, or free space lost in a crash -> repair message shown",
+	      dev.ms_free_mb, dev.ms_total_mb);
+}
+static int card_warn_input(const Input *in) {
+	if (!card_warn) return 0;
+	if (in->pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_START)) { card_warn = 0; logf_("card: repair message closed"); }
+	return 1;   /* nothing else reacts while it is shown */
+}
+static void draw_card_warn(void) {
+	static const char *l[] = { "This Memory Stick has no free space left.",
+	                           "If you did not fill it, a crash marked its free space as used.",
+	                           "Connect the PSP to PSPURP on your computer:",
+	                           "Check the memory stick, then Repair (USB drive mode)." };
+	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, 160));
+	float w = 452, h = 150, x = 240 - w / 2, y = 136 - h / 2;
+	gfx_frame(x, y, w, h, 2, HEX(TH_ERROR, 255), C_PANEL, 3, C_SHADOW);
+	text_sh(FACE_L, 240, baseline_top(FACE_L, y + 12), "Memory Stick needs a repair", C_TEXT, ALIGN_CENTER);
+	for (int i = 0; i < 4; i++)
+		gfx_text(FACE_M, 240, baseline_top(FACE_M, y + 44 + i * 20), l[i], i < 2 ? C_TEXT2 : C_TEXT, ALIGN_CENTER);
+	gfx_text(FACE_S, 240, baseline_top(FACE_S, y + h - 22), "Cross / Circle: continue", C_MUTED, ALIGN_CENTER);
+}
+
 int main(int argc, char *argv[]) {
+	cardio_init();
 	scePowerSetClockFrequency(333, 333, 166);
 	pspSdkDisableFPUExceptions();
 	trace_start();
@@ -3729,6 +3776,9 @@ int main(int argc, char *argv[]) {
 	logf_("library %d (0 ok, -1 missing, -2 bad, -3 no memory): %d games, last=%s", lib_status, lib.count, st.last);
 	covers_init(&lib, lib_dir);
 	refresh_device();
+	logf_("card: write lock %s; user memory %u KB free (writes stop below %u KB)",
+	      cardio_menu_linked() ? "shared with the menu plugin / link" : "local (no menu plugin)", cardio_user_free_kb(), CARDIO_USER_FLOOR_KB);
+	card_check_lost();
 
 	sceCtrlSetSamplingCycle(0);
 	sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
@@ -3779,6 +3829,17 @@ int main(int argc, char *argv[]) {
 		main_beat++;
 		main_at = "loop";
 		now_ms = ms_now();
+		{   /* the HOME menu plugin is open over us: no input, launches, link work or card writes until it closes
+			 * (it does not suspend our threads when we answer this every frame: none can stop inside a write) */
+			static int menu_seen;
+			if (cardio_menu_state() & 1) {
+				if (!menu_seen) { menu_seen = 1; logf_("menu: open over the launcher (paused; user memory %u KB free)", cardio_user_free_kb()); }
+				main_at = "menu open";
+				sceKernelDelayThread(16000);
+				continue;
+			}
+			if (menu_seen) { menu_seen = 0; logf_("menu: closed (user memory %u KB free)", cardio_user_free_kb()); }
+		}
 		Input in;
 		/* connected (USB storage, or PSPLink in developer mode): no auto sleep; the screen may still dim and turn off
 		   (TICK_SUSPEND only resets the sleep timer, not the backlight one) */
@@ -3800,7 +3861,7 @@ int main(int argc, char *argv[]) {
 		covers_frame();
 		main_at = "input";
 		read_input(&in);
-		if (!held) handle_input(&in);
+		if (!held && !card_warn_input(&in)) handle_input(&in);
 		if (!panel && !starting && !held) dev_combo(in.held);
 		if (devlink_loaded() && !starting && !held) dev_launch();
 		if (devlink_loaded() && !starting && !held) { dev_battery(); dev_storage(); }
@@ -3901,6 +3962,7 @@ int main(int argc, char *argv[]) {
 		else if (link_nohost && link_cable && st.link_auto && devlink_loaded()) draw_nolink_badge("NO PC ANSWER");
 		unsigned bt = now_ms - boot_t0;
 		draw_xfer();   /* the PC copying files over the link: on top of everything but the splash */
+		if (card_warn) draw_card_warn();
 		if (cold_boot) { if (bt < 1100) draw_splash(bt < 800 ? 1 : 1 - (bt - 800) / 300.0f); }
 		else if (bt < 300) gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, (int)(255 * (1 - bt / 300.0f))));
 		main_at = "gfx_end";
@@ -3922,8 +3984,8 @@ int main(int argc, char *argv[]) {
 			else if (t - fs_t0 >= 5000 && !fs_slow && t - fs_logged < 60000) { fs_t0 = t; fs_n = fs_worst = 0; }
 			else if (t - fs_t0 >= 5000) {
 				fs_logged = t;
-				logf_("frames: %u in %u ms (%.1f fps), %u over 20 ms, worst %u ms, sel %d", fs_n, t - fs_t0,
-				      fs_n * 1000.0 / (t - fs_t0), fs_slow, fs_worst, sel);
+				logf_("frames: %u in %u ms (%.1f fps), %u over 20 ms, worst %u ms, sel %d, user mem %u KB", fs_n, t - fs_t0,
+				      fs_n * 1000.0 / (t - fs_t0), fs_slow, fs_worst, sel, cardio_user_free_kb());
 				fs_t0 = t; fs_n = fs_slow = fs_worst = 0;
 				fs_prev = ms_now();   /* the log write itself is not a frame */
 			}

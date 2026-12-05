@@ -1,6 +1,6 @@
 # PSPURP launcher (pspdev: export PSPDEV, PATH=$PSPDEV/bin:$PATH; then make)
 TARGET = pspurp
-OBJS = src/main.o src/syncsum.o src/sfx.o src/sfx_synth.o src/gfx.o src/library.o src/json.o src/covers.o src/launch.o src/device_info.o src/device_psp.o src/usb.o src/devlink.o src/pspurp_remote.o src/pspurp_flip.o src/pspurp_controls.o src/pspurp_ctl_edit.o src/pspurp_journal.o \
+OBJS = src/main.o src/syncsum.o src/sfx.o src/sfx_synth.o src/gfx.o src/library.o src/json.o src/covers.o src/launch.o src/device_info.o src/device_psp.o src/usb.o src/devlink.o src/pspurp_remote.o src/pspurp_flip.o src/pspurp_controls.o src/pspurp_ctl_edit.o src/pspurp_journal.o src/cardio.o \
        third_party/lodepng/lodepng.o
 
 INCDIR = third_party/lodepng
@@ -19,6 +19,8 @@ LDFLAGS = -Wl,-u,sceKernelCreateLwMutex,-u,sceKernelDeleteLwMutex,-u,sceKernelLo
           -Wl,-u,sceKernelDeleteMsgPipe,-u,sceKernelSendMsgPipe,-u,sceKernelTrySendMsgPipe \
           -Wl,-u,sceKernelReceiveMsgPipe,-u,sceKernelTryReceiveMsgPipe,-u,sceKernelReferMsgPipeStatus \
           -Wl,-u,sceKernelUtilsMt19937Init,-u,sceKernelUtilsMt19937UInt,-u,sceKernelLibcGettimeofday,-u,sceKernelLibcTime
+# card-write guard (src/cardio.c): every Memory Stick write call of the launcher, newlib's included
+LDFLAGS += -Wl,--wrap=sceIoOpen,--wrap=sceIoClose,--wrap=sceIoWrite,--wrap=sceIoRemove,--wrap=sceIoRename,--wrap=sceIoMkdir,--wrap=sceIoRmdir
 LIBS = -lpspusb -lpspusbstor -lpspgu -lpspaudio -lpspctrl -lpsppower -lpsprtc -lpsputility -lm
 
 EXTRA_TARGETS = EBOOT.PBP
