@@ -25,6 +25,31 @@ PSP/GAME/RetroArch/                   RetroArch 1.21.0 + our patched cores (GBA/
 
 The XMB only looks one level deep, so nothing under `PSPURP/` shows up as an extra icon.
 
+### Install folder: `PSP/GAME/PSPURP` or a category folder (home.txt, 2026-12-05)
+
+PSPURP may also be installed inside an XMB category folder (Game Categories Lite / ARK convention: subfolders of
+`PSP/GAME` named `CAT_<name>`), e.g. `ms0:/PSP/GAME/CAT_Ports/PSPURP/`; the layout above then sits under that folder
+(index.json paths are absolute and point there; the PC app writes them). The launcher's own folder comes from
+argv[0]; players return to the last argv the launcher gave them, so neither needs anything else. For everyone who
+has no argv to go by, the contract is (`src/pspurp_home.h`, copies in pspurp-menu, pspurp-link and next to every
+`pspurp_remote.c`):
+
+- `<dev>:/PSP/PSPURP/home.txt` (dev = the launcher's own device, ms0 or ef0): one line, the launcher's folder without
+  a trailing slash, newline-terminated, e.g. `ms0:/PSP/GAME/CAT_Ports/PSPURP`.
+- The launcher writes it at every start, only when the content differs (card wear; `.new` + rename), and only for a
+  folder under `<dev>:/PSP/GAME/`. The PC app rewrites it after it moves the folder.
+- Readers (HOME menu plugin: return to the launcher, launcher / AGS / LÖVE detection, state.txt, games/, dev.txt,
+  device.json; pspurp-link: shell `exit`, xfer busy / protected folders, state.txt clock_sync; pspurp_remote's
+  developer flag; the AGS debug flag): missing, unparsable or not starting with `<dev>:/PSP/GAME/` = the default
+  `<dev>:/PSP/GAME/PSPURP`. Old launchers never write it, so the fallback keeps them working.
+- Self-restarts (after USB storage, pending apply, update, developer mode switches: `self_exec`) and game launches
+  (the return path) first check own_eboot; when it is gone (the PC renamed the folder during USB storage or over
+  the link) they follow `<home.txt>/EBOOT.PBP` (`self_follow`: own_eboot, own_dir, state.txt, launcher.log, library
+  move with it). A LoadExec of the old path that is refused is retried on the followed one. A "pending apply" that
+  finds the folder moved restarts the launcher from the new place.
+- Test build `EXTRA_CFLAGS=-DPSPURP_SELF_RESTART_TEST`: `ms0:/PSP/PSPURP/test-restart.txt` triggers a self-restart
+  (PPSSPP has no link / USB). Host test: `tests/test_home.c`.
+
 `<id>`: `[a-z0-9-]`, 1–32 characters, unique, stable across syncs (the PC app's library id).
 
 ### index.json

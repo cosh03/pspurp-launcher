@@ -1,6 +1,7 @@
 /* PSPURP remote input for the developer "PC control" mode. MIT.
  * Canonical copy: pspurp-launcher/src/pspurp_remote.{c,h}. Copies: pspurp-menu/src, ags-psp
- * Engine/platform/psp, lovewrap-psp native/src. Keep them identical. */
+ * Engine/platform/psp, lovewrap-psp native/src, fake08-psp platform/psp/source, renpy-study proto/psp. Keep them
+ * identical (with pspurp_home.h next to them). */
 #ifndef PSPURP_REMOTE_H
 #define PSPURP_REMOTE_H
 #include <pspctrl.h>
@@ -12,7 +13,7 @@ extern "C" {
 #define PSPURP_REMOTE_HOME 0x00010000   /* PSP_CTRL_HOME: only the menu plugin acts on it */
 
 /* Starts the poller (apply() calls it on first use; call it again after dev.txt appears). Does nothing (no thread, no further I/O)
- * unless <dev>:/PSP/GAME/PSPURP/dev.txt exists. kernel = 1 in a kernel module (the menu plugin). */
+ * unless <home>/dev.txt exists (<dev>:/PSP/GAME/PSPURP, or the folder in <dev>:/PSP/PSPURP/home.txt: pspurp_home.h). kernel = 1 in a kernel module (the menu plugin). */
 int pspurp_remote_start(int kernel);
 /* ORs the remote buttons into pad->Buttons and replaces the stick while a remote press lasts. */
 void pspurp_remote_apply(SceCtrlData *pad);

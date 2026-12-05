@@ -32,6 +32,7 @@
 #include "pspurp_controls.h"
 #include "pspurp_ctl_edit.h"
 #include "pspurp_journal.h"
+#include "pspurp_home.h"
 #include "xfer_status.h"
 #include "logo_data.h"
 
@@ -430,6 +431,75 @@ static int launch_exec(const char *dir, const char *eboot, const char *const *ar
 	int r = launch_eboot(dir, eboot, argv, argc, err, errlen);
 	pw_cb_register();   /* still here: the launch failed */
 	return r;
+}
+
+/* ---- home: the launcher's own folder (pspurp_home.h; DESIGN.md "Install folder") ----
+ * own_eboot / own_dir come from argv[0]: PSPURP may sit in an XMB category folder (PSP/GAME/CAT_<name>/PSPURP).
+ * At boot the launcher notes its folder in <dev>:/PSP/PSPURP/home.txt (written only when it differs). The PC app
+ * may move the folder while the launcher runs (USB storage, over the link) and rewrites home.txt: a self-restart
+ * whose EBOOT is gone follows home.txt (self_follow / self_exec). */
+static void own_set(const char *eboot) {
+	log_lock();   /* the log writer thread reads log_path */
+	snprintf(own_eboot, sizeof own_eboot, "%s", eboot);
+	snprintf(own_dir, sizeof own_dir, "%s", own_eboot);
+	char *s = strrchr(own_dir, '/');
+	if (s) *s = 0;
+	snprintf(state_path, sizeof state_path, "%s/state.txt", own_dir);
+	snprintf(log_path, sizeof log_path, "%s/launcher.log", own_dir);
+	snprintf(lib_dir, sizeof lib_dir, "%s/library", own_dir);
+	log_unlock();
+}
+/* own_eboot gone (the PC renamed / moved the folder): take <home.txt>/EBOOT.PBP if that exists. 1 = moved. */
+static int self_follow(void) {
+	if (path_exists(own_eboot)) return 0;
+	char home[PSPURP_HOME_MAX], eb[PSPURP_HOME_MAX + 16];
+	int from_file = pspurp_home_get(own_dir, home, sizeof home);
+	snprintf(eb, sizeof eb, "%s/EBOOT.PBP", home);
+	if (!strcasecmp(eb, own_eboot) || !path_exists(eb)) {
+		logf_("self: %s is gone, home %s%s has no EBOOT either", own_eboot, home, from_file ? "" : " (default)");
+		return 0;
+	}
+	logf_("self: %s is gone, following home%s to %s", own_eboot, from_file ? ".txt" : " (default)", eb);
+	own_set(eb);
+	return 1;
+}
+/* every restart of the launcher itself: argv = {own_eboot, tag}; follows a moved folder (also when the LoadExec
+ * of the old path is refused). card_ok: the log may be written (then the lines go to the folder it restarts from);
+ * 0 right after USB storage (no card write before the restart) */
+static int self_exec(const char *tag, char *err, int errlen, int card_ok) {
+	if (self_follow() && card_ok) log_flush();
+	const char *av[2] = {own_eboot, tag};
+	int r = launch_exec(own_dir, own_eboot, av, 2, err, errlen);
+	if (self_follow()) {
+		av[0] = own_eboot;
+		r = launch_exec(own_dir, own_eboot, av, 2, err, errlen);
+	}
+	return r;
+}
+/* boot: <dev>:/PSP/PSPURP/home.txt = own_dir, rewritten only when it differs (card wear); only for a folder
+ * under <dev>:/PSP/GAME/ (not host0: / umd test runs) */
+static void home_note(void) {
+	char dev[8], want[PSPURP_HOME_MAX + 2], cur[PSPURP_HOME_MAX + 8], p[64], tmp[72];
+	pspurp_home_dev(own_dir, dev);
+	int n = strlen(own_dir);
+	if (strncasecmp(own_dir, dev, strlen(dev)) || !pspurp_home_valid(dev, own_dir, n)) { logf_("home: %s not under %s/PSP/GAME, home.txt left alone", own_dir, dev); return; }
+	snprintf(want, sizeof want, "%s\n", own_dir);
+	snprintf(p, sizeof p, "%s/PSP/PSPURP/home.txt", dev);
+	SceUID fd = sceIoOpen(p, PSP_O_RDONLY, 0);
+	int k = fd >= 0 ? sceIoRead(fd, cur, sizeof cur - 1) : -1;
+	if (fd >= 0) sceIoClose(fd);
+	if (k == (int)strlen(want) && !memcmp(cur, want, k)) return;
+	snprintf(tmp, sizeof tmp, "%s.new", p);
+	snprintf(cur, sizeof cur, "%s/PSP/PSPURP", dev);
+	sceIoMkdir(cur, 0777);
+	fd = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
+	int w = fd >= 0 ? sceIoWrite(fd, want, strlen(want)) : fd;
+	if (fd >= 0 && sceIoClose(fd) < 0) w = -1;
+	if (w != (int)strlen(want)) { sceIoRemove(tmp); logf_("home: writing %s failed (%08X)", tmp, (unsigned)w); return; }
+	sceIoRemove(p);
+	int r = sceIoRename(tmp, p);
+	logf_("home: %s = %s (%s)", p, own_dir, r >= 0 ? "written" : "rename failed");
+	if (r < 0) sceIoRemove(tmp);
 }
 static int callback_thread(SceSize args, void *argp) {
 	int cbid = sceKernelCreateCallback("pspurp exit", exit_callback, NULL);
@@ -2151,6 +2221,7 @@ static void do_launch(void) {
 	/* the display freezes during LoadExec: both buffers hold the final frame */
 	for (int i = 0; i < 2; i++) { gfx_begin(0xFF000000); draw_home(); gfx_end(); }
 	covers_shutdown();
+	self_follow();   /* the player returns to own_eboot: the folder may have moved since the start */
 	const char *argv[MAX_ARGS + 2];
 	int argc = 0;
 	argv[argc++] = g->argv0;
@@ -2470,10 +2541,9 @@ static void usb_leave(const char *why) {
 	 * RAM ring and are lost with it; the new launcher logs the restart. */
 	{
 		logf_("usb: off: restarting before any Memory Stick write (fresh FAT mount)");
-		const char *av[2] = {own_eboot, "pspurp-return=usb"};
 		char err[200];
 		usb_stop_for_restart();
-		launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+		self_exec("pspurp-return=usb", err, sizeof err, 0);
 		logf_("usb: restart after the session failed (%s): carrying on with the stick as assigned", err);
 		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
 	}
@@ -2490,11 +2560,10 @@ static void usb_leave(const char *why) {
 		 * saved, it comes back on the same game */
 		logf_("usb: PSPURP updated (%s), restarting", upd);
 		if (lib.count) state_save(&st, &lib, state_path);
-		const char *av[2] = {own_eboot, "pspurp-return=update"};
 		char err[200];
 		usb_stop_for_restart();
 		log_flush();
-		launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+		self_exec("pspurp-return=update", err, sizeof err, 1);
 		logf_("usb: restart failed: %s", err);
 		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
 		pspurp_remote_pause(0);
@@ -2503,11 +2572,10 @@ static void usb_leave(const char *why) {
 		 * the XMB) the next sleep with them loaded never woke: a fresh launcher, without them */
 		logf_("usb: storage modules loaded in a LoadExec-started launcher: restarting (sleep-safe)");
 		if (lib.count) state_save(&st, &lib, state_path);
-		const char *av[2] = {own_eboot, "pspurp-return=usb"};
 		char err[200];
 		usb_stop_for_restart();
 		log_flush();
-		launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+		self_exec("pspurp-return=usb", err, sizeof err, 1);
 		logf_("usb: restart failed: %s", err);
 		if (devlink_loaded()) { char b[160]; usb_hostfs_start(b, sizeof b); logf_("usb: PSPLink link back: %s", b); }
 		pspurp_remote_pause(0);
@@ -3153,14 +3221,14 @@ static void draw_nolink_badge(const char *lab) {
 
 /* a restart of the launcher (developer mode switched while a link of the other kind is loaded) */
 static void self_restart(const char *tag, const char *why) {
+	self_follow();   /* a moved folder: state and log go to the new one */
 	logf_("restart (%s)", why);
 	jr_state(1);
 	if (lib.count) state_save(&st, &lib, state_path);
-	const char *av[2] = {own_eboot, tag};
 	char err[200];
 	usb_stop_for_restart();
 	log_flush();
-	launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+	self_exec(tag, err, sizeof err, 1);
 	logf_("restart failed: %s", err);
 	pspurp_remote_pause(0);
 }
@@ -3641,13 +3709,7 @@ int main(int argc, char *argv[]) {
 	SceUID th = sceKernelCreateThread("pspurp callbacks", callback_thread, 0x11, 0x1000, PSP_THREAD_ATTR_USER, NULL);
 	if (th >= 0) sceKernelStartThread(th, 0, NULL);
 
-	snprintf(own_eboot, sizeof own_eboot, "%s", argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/PSPURP/EBOOT.PBP");
-	snprintf(own_dir, sizeof own_dir, "%s", own_eboot);
-	char *s = strrchr(own_dir, '/');
-	if (s) *s = 0;
-	snprintf(state_path, sizeof state_path, "%s/state.txt", own_dir);
-
-	snprintf(log_path, sizeof log_path, "%s/launcher.log", own_dir);
+	own_set(argc > 0 && argv[0] ? argv[0] : "ms0:/PSP/GAME/PSPURP/EBOOT.PBP");
 	log_rotate();
 	/* players pass "pspurp-return=<reason>" */
 	const char *ret_tag = NULL;
@@ -3655,6 +3717,7 @@ int main(int argc, char *argv[]) {
 		if (!strncmp(argv[1], "pspurp-return=", 14)) ret_tag = argv[1] + 14;
 	}
 	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
+	home_note();
 	/* the brand splash on a cold start and on the restart after an update, not on a return from a game */
 	int cold_boot = !ret_tag || !strcmp(ret_tag, "update");
 	boot_loadexec = argc > 1;
@@ -3682,11 +3745,10 @@ int main(int argc, char *argv[]) {
 	if (path_exists(USB_SESSION) || path_exists(USB_PENDING)) {   /* a session that ended without the launcher (HOME, power) */
 		logf_("usb: leftover session marker / pending files at start");
 		if (usb_apply_pending()) {
-			const char *av[2] = {own_eboot, "pspurp-return=update"};
 			char err[200];
 			usb_stop_for_restart();
 			log_flush();
-			launch_exec(own_dir, own_eboot, av, 2, err, sizeof err);
+			self_exec("pspurp-return=update", err, sizeof err, 1);
 			logf_("usb: restart failed: %s", err);
 			pspurp_remote_pause(0);
 		}
@@ -3745,6 +3807,10 @@ int main(int argc, char *argv[]) {
 		{   /* the menu plugin's developer-mode power mark, looked up every 2 s */
 			static unsigned t_dp;
 			if (!held && !usb_mode && now_ms - t_dp >= 2000) { t_dp = now_ms; devpower_seen = path_exists("ms0:/PSP/PSPURP/devpower.txt"); }
+#ifdef PSPURP_SELF_RESTART_TEST   /* PPSSPP has no link / USB: ms0:/PSP/PSPURP/test-restart.txt = a self-restart (moved-folder test) */
+			{ static unsigned t_tr; if (!usb_mode && now_ms - t_tr >= 1000) { t_tr = now_ms;
+				if (path_exists("ms0:/PSP/PSPURP/test-restart.txt")) { sceIoRemove("ms0:/PSP/PSPURP/test-restart.txt"); self_restart("pspurp-return=update", "test: test-restart.txt"); } } }
+#endif
 		}
 		/* the PC link: loaded when the cable is in (Settings "PC link when the cable is in") */
 		main_at = "link";
@@ -3771,8 +3837,10 @@ int main(int argc, char *argv[]) {
 			 * PSP/PSPURP/pending/ go into place now (as after a USB session); a new launcher / plugin = restart */
 			if (pspurp_remote_pending_apply()) {
 				char upd[160] = "";
+				int moved = self_follow();   /* the PC moved PSPURP's folder: pending files go to the new one */
 				int k = usb_apply_pending_why(upd, sizeof upd);
 				k += self_changed(upd, sizeof upd);
+				if (moved) { k++; snprintf(upd + strlen(upd), sizeof upd - strlen(upd), "%sfolder moved", upd[0] ? ", " : ""); }
 				logf_("link: pending apply: %s", k ? upd : "nothing of PSPURP's own");
 				card_id_read();
 				if (k) self_restart("pspurp-return=update", "PSPURP updated over the link");

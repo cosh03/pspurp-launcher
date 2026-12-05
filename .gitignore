@@ -10,3 +10,4 @@ tests/test_flip
 tests/test_device
 local.env
 tests/test_journal
+tests/test_home

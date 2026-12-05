@@ -1,8 +1,10 @@
 /* PSPURP remote input for the developer "PC control" mode. MIT.
  * Canonical copy: pspurp-launcher/src/pspurp_remote.{c,h}. Copies: pspurp-menu/src, ags-psp
- * Engine/platform/psp, lovewrap-psp native/src, fake08-psp platform/psp/source. Keep them identical.
+ * Engine/platform/psp, lovewrap-psp native/src, fake08-psp platform/psp/source, renpy-study proto/psp. Keep them
+ * identical (with pspurp_home.h next to them).
  *
- * Only when the stick has PSP/GAME/PSPURP/dev.txt (developer mode) AND PSPLink's usbhostfs is loaded
+ * Only when the stick has <home>/dev.txt (developer mode; home = PSP/GAME/PSPURP, or the folder named in
+ * PSP/PSPURP/home.txt when PSPURP sits in a CAT_ category folder: pspurp_home.h, copy it along) AND PSPLink's usbhostfs is loaded
  * (host0:): a small thread reads host0:/pspurp-input at most every 50 ms (every 1 s while host0: is
  * missing; never before the USB link has been up for 1.5 s) and the code that reads the pad ORs in what it says. Callers never block on USB. The laptop
  * tools (psplink-host press.sh, stick.sh, launch.sh) write the file, one command per line:
@@ -23,6 +25,7 @@
  * player's lastrun.log (lr_line, when linked) or to the hook set with pspurp_remote_set_log.
  * No libc: the menu plugin is a kernel module. */
 #include "pspurp_remote.h"
+#include "pspurp_home.h"
 #include <pspkernel.h>
 #include <pspiofilemgr.h>
 
@@ -231,10 +234,16 @@ static int poller(SceSize args, void *argp) {
 int pspurp_remote_start(int kernel) {
 	if (active) return 1;   /* not started yet, or started without dev.txt: (re)check */
 	started = 1;
-	static const char *FLAGS[] = {"ms0:/PSP/GAME/PSPURP/dev.txt", "ef0:/PSP/GAME/PSPURP/dev.txt"};
 	SceIoStat st;
 	int dev = 0;
-	for (int i = 0; i < 2 && !dev; i++) dev = sceIoGetstat(FLAGS[i], &st) >= 0;
+	for (int i = 0; i < 2 && !dev; i++) {   /* <home>/dev.txt on ms0:, then ef0: */
+		char flag[PSPURP_HOME_MAX + 16];
+		pspurp_home_get(i ? "ef0:" : "ms0:", flag, PSPURP_HOME_MAX);
+		int n = 0;
+		while (flag[n]) n++;
+		scopy(flag + n, "/dev.txt", 9);
+		dev = sceIoGetstat(flag, &st) >= 0;
+	}
 	if (!dev) return 0;
 	SceUID th = sceKernelCreateThread("pspurp remote", poller, kernel ? 0x11 : 0x18, 0x2000, kernel ? 0 : PSP_THREAD_ATTR_USER, NULL);
 	if (th < 0) return 0;

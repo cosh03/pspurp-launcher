@@ -10,4 +10,6 @@ gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -DPSPURP_FLIP_H
 ./tests/test_flip
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal_stub -o tests/test_journal tests/test_journal.c
 ./tests/test_journal
+gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal_stub -o tests/test_home tests/test_home.c
+./tests/test_home
 make -s -C tests/controls
