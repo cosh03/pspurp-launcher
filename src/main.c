@@ -2676,7 +2676,9 @@ static void show_toast(const char *msg) { snprintf(toast, sizeof toast, "%s", ms
 /* developer mode as the user set it (dev.txt); PSPLink itself stays loaded until PSPURP restarts.
  * Cable rules: dev mode on = the cable is PC control (PSPLink); "Connect when the cable is plugged in" is
  * skipped then, and Settings > Connect to PC switches the link to storage for the sync and back after. */
-static void owner_log_line(const char *what) { logf_("owner: %s", what); }
+/* owner start / stop: not in launcher.log any more (one card write per button burst all session long, 2026-12-05
+ * lost-free-space hunt: no periodic card writes in normal use); the PC tools read host0:/pspurp-owner */
+static void owner_log_line(const char *what) { (void)what; }
 
 static int boot_usb_reset;   /* the boot found USB active and stopped it */
 static void dev_start(int from_combo) {
@@ -3973,7 +3975,9 @@ int main(int argc, char *argv[]) {
 			logf_("boot: frame %u (%u ms), panel %d", boot_frames, now_ms - boot_t0, panel);
 
 		/* Detailed logs: frame stats every 5 s (frames drawn, frames over 20 ms, worst frame) */
-		if (dbg_file) {
+		/* only with Detailed logs chosen by the user (Settings), not just developer mode's debug.txt, and only
+		 * a real stall (worst frame > 100 ms): this was a card write every 5 s all session long (2026-12-05) */
+		if (st.debug) {
 			static unsigned fs_t0, fs_prev, fs_n, fs_slow, fs_worst;
 			unsigned t = ms_now();
 			if (fs_prev) { unsigned d = t - fs_prev; fs_n++; if (d > 20) fs_slow++; if (d > fs_worst) fs_worst = d; }
@@ -3982,6 +3986,7 @@ int main(int argc, char *argv[]) {
 			static unsigned fs_logged;
 			if (t - fs_t0 > 15000) { fs_t0 = t; fs_n = fs_slow = fs_worst = 0; }   /* a sleep in between */
 			else if (t - fs_t0 >= 5000 && !fs_slow && t - fs_logged < 60000) { fs_t0 = t; fs_n = fs_worst = 0; }
+			else if (t - fs_t0 >= 5000 && fs_worst <= 100) { fs_t0 = t; fs_n = fs_slow = fs_worst = 0; }
 			else if (t - fs_t0 >= 5000) {
 				fs_logged = t;
 				logf_("frames: %u in %u ms (%.1f fps), %u over 20 ms, worst %u ms, sel %d, user mem %u KB", fs_n, t - fs_t0,
