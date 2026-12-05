@@ -8,7 +8,7 @@ when you quit.**
 
 Website: https://pspurp.quire-studio.com · App: [cosh03/pspurp](https://github.com/cosh03/pspurp)
 
-![Home screen mock-up](docs/mock-home@2x.png)
+![The PSPURP launcher on a PSP](docs/launcher-home.png)
 
 ## What it is
 
