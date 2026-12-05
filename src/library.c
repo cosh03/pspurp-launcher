@@ -243,6 +243,7 @@ int state_save(const State *st, const Library *lib, const char *path) {
 	if (lib)
 		for (int i = 0; i < lib->count; i++)
 			if (lib->games[i].played) fprintf(f, "played=%s %u\n", lib->games[i].id, lib->games[i].played);
-	fclose(f);
-	return 0;
+	int bad = ferror(f);
+	if (fclose(f) != 0) bad = 1;
+	return bad ? -2 : 0;   /* a refused / failed write: the caller tries again */
 }

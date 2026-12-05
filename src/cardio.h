@@ -13,6 +13,7 @@ int  cardio_lock(int ms);               /* ms < 0 forever, 0 try; 1 = held (recu
 void cardio_unlock(void);
 int  cardio_menu_linked(void);          /* the menu plugin's shared lock is in use */
 int  cardio_menu_state(void);           /* bit 0 menu open, bit 1 sleep under way (0 without the plugin) */
+int  cardio_menu_peek(void);            /* the same, not counted as the launcher's per-frame cooperation */
 int  cardio_mem_ok(void);
 unsigned cardio_user_free_kb(void);
 extern volatile unsigned cardio_refused_mem, cardio_refused_busy, cardio_low_kb;

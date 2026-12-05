@@ -228,6 +228,9 @@ static void log_flush_force(unsigned wait_ms, int force) {
 	static char out[LOG_RING];
 	if (log_file_pos == log_head || !log_file_ok(force)) return;
 	if (log_wr >= 0) { SceUInt to = wait_ms * 1000; if (sceKernelWaitSema(log_wr, 1, &to) < 0) return; }
+	/* the card lock for the whole append (open .. close), so the HOME menu never comes between its calls and no
+	 * call of it is refused half-way; not free in time (the menu is open): the lines wait in the ring */
+	if (!cardio_lock(force ? 0 : (int)wait_ms)) { if (log_wr >= 0) sceKernelSignalSema(log_wr, 1); return; }
 	log_lock();
 	unsigned from = log_file_pos, to = log_head, n = to - from, lost = log_lost;
 	for (unsigned i = 0; i < n; i++) out[i] = log_ring[(from + i) % LOG_RING];
@@ -244,11 +247,13 @@ static void log_flush_force(unsigned wait_ms, int force) {
 				int k = snprintf(m, sizeof m, "(%u log bytes dropped: ring full)\n", lost);
 				if (sceIoWrite(fd, m, k) > 0) log_fsize += k;
 			}
-			if (sceIoWrite(fd, out, n) > 0) log_fsize += n;
+			int w = sceIoWrite(fd, out, n);
+			if (w > 0) log_fsize += w;
 			sceIoClose(fd);
-			log_file_pos = to;
+			if (w == (int)n) log_file_pos = to;   /* refused / short: kept for the next flush */
 		} else { log_lock(); log_lost += lost; log_unlock(); }   /* kept: the next flush tries again */
 	}
+	cardio_unlock();
 	if (log_wr >= 0) sceKernelSignalSema(log_wr, 1);
 }
 static void log_flush_wait(unsigned wait_ms) { log_flush_force(wait_ms, 0); }
@@ -614,7 +619,9 @@ static int trace_thread(SceSize args, void *argp) {
 				logf_("card: writes refused: %u low memory (lowest %u KB free), %u lock busy", rm, cardio_low_kb, rb);
 			}
 		}
-		if (log_file_pos != log_head && t - log_oldest_t >= 1000) log_flush_wait(100);
+		/* not while the HOME menu is open over us: it holds the card lock until it closes (each try used to be a
+		 * "lock busy" refusal and a new log line); the lines wait in the ring */
+		if (log_file_pos != log_head && t - log_oldest_t >= 1000 && !(cardio_menu_peek() & 1)) log_flush_wait(100);
 	}
 	return 0;
 }
@@ -2219,11 +2226,24 @@ static void try_start(void) {
 	start_t0 = now_ms;
 }
 
+/* state.txt (settings, last game, played times): a write the card guard refused (memory floor, a lock that stayed
+ * busy) is not lost: state_dirty makes the main loop write it again */
+static int state_dirty;
+static unsigned state_retry_t;
+static int state_store(void) {
+	int r = state_save(&st, &lib, state_path);
+	if (r < 0 && !state_dirty) logf_("state: state.txt not written (%d), trying again", r);
+	else if (r >= 0 && state_dirty) logf_("state: state.txt written on a retry");
+	state_dirty = r < 0;
+	state_retry_t = ms_now();
+	return r;
+}
+
 static void do_launch(void) {
 	Game *g = cur_game();
 	g->played = (unsigned)time(NULL);
 	snprintf(st.last, sizeof st.last, "%s", g->id);
-	state_save(&st, &lib, state_path);
+	state_store();
 	jr_state(1);
 	run_begin(g);   /* the saves as they are now (compared at the next launcher start) */
 	/* the HOME menu loads the everyday link into the game when it is up with the cable in */
@@ -2459,7 +2479,7 @@ static void usb_enter(const char *why) {
 	if (usb_mode) return;
 	jr_state(1);
 	logf_("usb: connect (%s), state %03X", why, usb_state());
-	if (lib.count) state_save(&st, &lib, state_path);
+	if (lib.count) state_store();
 	for (int i = 0; i < 2; i++) { gfx_begin(HEX(BG_BOTTOM, 255)); draw_message("Connecting to PC\xE2\x80\xA6", ""); gfx_end(); }
 	covers_shutdown();   /* the cover loader reads ms0: */
 	saves_quiesce();     /* so does the saves lookup thread */
@@ -2509,7 +2529,7 @@ static void sync_check(void) {
 	if (!strcmp(sm->stamp, st.sync_stamp)) return;
 	logf_("sync: summary %s: %s", sm->stamp, sm->headline);
 	snprintf(st.sync_stamp, sizeof st.sync_stamp, "%s", sm->stamp);
-	state_save(&st, &lib, state_path);
+	state_store();
 	sync_scroll = sync_touched = 0;
 	now_ms = ms_now();   /* at start-up the frame clock has not run yet: the 4 s start now */
 	open_panel(P_SYNC, 0);
@@ -2570,7 +2590,7 @@ static void usb_leave(const char *why) {
 		/* the PC updated PSPURP itself: start the new launcher (and a freshly loaded menu plugin); state is
 		 * saved, it comes back on the same game */
 		logf_("usb: PSPURP updated (%s), restarting", upd);
-		if (lib.count) state_save(&st, &lib, state_path);
+		if (lib.count) state_store();
 		char err[200];
 		usb_stop_for_restart();
 		log_flush();
@@ -2582,7 +2602,7 @@ static void usb_leave(const char *why) {
 		/* the USB storage modules stay loaded until the next LoadExec, and in a launcher a LoadExec started (not
 		 * the XMB) the next sleep with them loaded never woke: a fresh launcher, without them */
 		logf_("usb: storage modules loaded in a LoadExec-started launcher: restarting (sleep-safe)");
-		if (lib.count) state_save(&st, &lib, state_path);
+		if (lib.count) state_store();
 		char err[200];
 		usb_stop_for_restart();
 		log_flush();
@@ -3237,7 +3257,7 @@ static void self_restart(const char *tag, const char *why) {
 	self_follow();   /* a moved folder: state and log go to the new one */
 	logf_("restart (%s)", why);
 	jr_state(1);
-	if (lib.count) state_save(&st, &lib, state_path);
+	if (lib.count) state_store();
 	char err[200];
 	usb_stop_for_restart();
 	log_flush();
@@ -3506,7 +3526,7 @@ static void handle_input(const Input *in) {
 					int keep = nview ? view[sel] : -1;
 					st.sort = panel_row;
 					rebuild_view(keep);
-					state_save(&st, &lib, state_path);
+					state_store();
 				}
 				close_panel();
 			}
@@ -3516,26 +3536,26 @@ static void handle_input(const Input *in) {
 				st.badges = !st.badges;
 				badge_t0 = now_ms;
 				sfx_play(SFX_TOGGLE);
-				state_save(&st, &lib, state_path);
+				state_store();
 			}
 			if (panel_row == SR_LOGO && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.logo = !st.logo;
 				sfx_play(SFX_TOGGLE);
 				logf_("settings: phoenix logo %s", st.logo ? "on" : "off");
-				state_save(&st, &lib, state_path);
+				state_store();
 			}
 			if (panel_row == SR_P8BTN && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.p8_primary = !st.p8_primary;
 				players_txt_write();
 				sfx_play(SFX_TOGGLE);
 				logf_("settings: pico8 buttons %s", st.p8_primary ? "primary" : "match");
-				state_save(&st, &lib, state_path);
+				state_store();
 			}
 			if (panel_row == SR_SOUNDS && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.sounds = !st.sounds;
 				sfx_enable(st.sounds);
 				sfx_play(SFX_TOGGLE);
-				state_save(&st, &lib, state_path);
+				state_store();
 			}
 			if (panel_row == SR_DEBUG && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				if (dev_on) { sfx_play(SFX_ERROR); show_toast("Detailed logs stay on in developer mode"); }
@@ -3545,7 +3565,7 @@ static void handle_input(const Input *in) {
 					dbg_sync(dev_on);
 					sfx_play(SFX_TOGGLE);
 					logf_("debug: detailed logs %s (flag file %s)", st.debug ? "on" : "off", dbg_file ? "present" : "absent");
-					state_save(&st, &lib, state_path);
+					state_store();
 				}
 			}
 			if (panel_row == SR_USB && (in->pressed & PSP_CTRL_CROSS)) {
@@ -3556,7 +3576,7 @@ static void handle_input(const Input *in) {
 			if (panel_row == SR_USB_AUTO && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.link_auto = !st.link_auto;
 				sfx_play(SFX_TOGGLE);
-				state_save(&st, &lib, state_path);
+				state_store();
 				logf_("link: when the cable is in: %s", st.link_auto ? "on" : "off");
 				if (st.link_auto && !dev_on) usb_auto_arm();
 				if (!st.link_auto && devlink_loaded()) show_toast("The link stays until PSPURP restarts");
@@ -3564,7 +3584,7 @@ static void handle_input(const Input *in) {
 			if (panel_row == SR_CLOCK && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.clock_sync = !st.clock_sync;
 				sfx_play(SFX_TOGGLE);
-				state_save(&st, &lib, state_path);   /* pspurp-link reads clock_sync= in state.txt before setting the clock */
+				state_store();   /* pspurp-link reads clock_sync= in state.txt before setting the clock */
 				logf_("settings: sync clock with PC %s", st.clock_sync ? "on" : "off");
 				hello_changed();
 			}
@@ -3596,7 +3616,7 @@ static void handle_input(const Input *in) {
 		gcam_to = -1;
 		sfx_play(SFX_TOGGLE);
 		dbg_("view: %s", st.grid ? "grid" : "row");
-		state_save(&st, &lib, state_path);
+		state_store();
 		return;
 	}
 	if (st.grid) {   /* column-major 2 rows: left/right = a column, up/down = the other row */
@@ -3842,6 +3862,7 @@ int main(int argc, char *argv[]) {
 			}
 			if (menu_seen) { menu_seen = 0; logf_("menu: closed (user memory %u KB free)", cardio_user_free_kb()); }
 		}
+		if (state_dirty && !usb_mode && !log_block && !pw_hold && !pw_asleep && now_ms - state_retry_t >= 1000 && lib.count) state_store();
 		Input in;
 		/* connected (USB storage, or PSPLink in developer mode): no auto sleep; the screen may still dim and turn off
 		   (TICK_SUSPEND only resets the sleep timer, not the backlight one) */
@@ -4003,7 +4024,7 @@ int main(int argc, char *argv[]) {
 	if (!was_usb) {   /* after a USB session nothing is written: fatms still has its pre-session view (usb_leave) */
 		usb_mode = 0;
 		log_block = 0;
-		if (lib.count) state_save(&st, &lib, state_path);
+		if (lib.count) state_store();
 		jr_state(1);
 		logf_("exit (HOME)");
 		log_flush();

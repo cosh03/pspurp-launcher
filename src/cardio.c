@@ -87,6 +87,8 @@ void cardio_unlock(void) {
 
 /* the menu plugin is open (bit 0) / a sleep is under way (bit 1); tells the menu we pause ourselves while it is open */
 int cardio_menu_state(void) { return cardio_menu_linked() && stub_linked((void *)cw_pspurpCardState) ? cw_pspurpCardState(1) : 0; }
+/* the same without telling the menu we cooperate (any thread but the main loop's per-frame check) */
+int cardio_menu_peek(void) { return cardio_menu_linked() && stub_linked((void *)cw_pspurpCardState) ? cw_pspurpCardState(0) : 0; }
 
 unsigned cardio_user_free_kb(void) { return sceKernelTotalFreeMemSize() / 1024; }
 int cardio_mem_ok(void) {
@@ -120,16 +122,27 @@ static void fd_add(SceUID fd) { for (int i = 0; i < NFD; i++) if (!wfd[i]) { wfd
 static int fd_has(SceUID fd) { if (fd <= 0) return 0; for (int i = 0; i < NFD; i++) if (wfd[i] == fd) return 1; return 0; }
 static void fd_del(SceUID fd) { for (int i = 0; i < NFD; i++) if (wfd[i] == fd) wfd[i] = 0; }
 
-static int begin(void) {
-	if (!cardio_mem_ok()) { cardio_refused_mem++; return (int)CARDIO_ERR_MEM; }
-	if (!cardio_lock(wait_ms())) { cardio_refused_busy++; return (int)CARDIO_ERR_BUSY; }
+/* The main thread waits for the lock for as long as the HOME menu is open or a sleep is under way: it is paused
+ * then anyway (the menu holds the lock until it has closed), and a write it refused there was a lost state.txt /
+ * journal line, or a file cut off between its open and its write (2026-12-05 review of the "lock busy" lines:
+ * those were all launcher.log flushes of the log thread, kept in its ring and written after the close). */
+static int lock_for_write(void) {
+	int w = wait_ms();
+	for (;;) {
+		if (cardio_lock(w)) return 1;
+		if (!w || sceKernelGetThreadId() != main_thid || !(cardio_menu_peek() & 3)) return 0;
+	}
+}
+static int begin(int mem) {
+	if (mem && !cardio_mem_ok()) { cardio_refused_mem++; return (int)CARDIO_ERR_MEM; }
+	if (!lock_for_write()) { cardio_refused_busy++; return (int)CARDIO_ERR_BUSY; }
 	return 0;
 }
 
 SceUID __wrap_sceIoOpen(const char *file, int flags, SceMode mode) {
 	if (!is_card(file) || !(flags & (PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC | PSP_O_APPEND)))
 		return __real_sceIoOpen(file, flags, mode);
-	int e = begin();
+	int e = begin(1);
 	if (e) return e;
 	SceUID fd = __real_sceIoOpen(file, flags, mode);
 	if (fd > 0) fd_add(fd);
@@ -138,7 +151,7 @@ SceUID __wrap_sceIoOpen(const char *file, int flags, SceMode mode) {
 }
 int __wrap_sceIoWrite(SceUID fd, const void *data, SceSize size) {
 	if (!fd_has(fd)) return __real_sceIoWrite(fd, data, size);
-	int e = begin();
+	int e = begin(0);   /* admitted at its open: not cut off for memory */
 	if (e) return e;
 	int r = __real_sceIoWrite(fd, data, size);
 	cardio_unlock();
@@ -146,14 +159,13 @@ int __wrap_sceIoWrite(SceUID fd, const void *data, SceSize size) {
 }
 int __wrap_sceIoClose(SceUID fd) {
 	if (!fd_has(fd)) return __real_sceIoClose(fd);
-	int w = wait_ms();
-	int got = cardio_lock(w ? w * 3 : 0);   /* a close must happen: done even without the lock */
+	int got = lock_for_write();   /* a close must happen: done even without the lock */
 	int r = __real_sceIoClose(fd);
 	fd_del(fd);
 	if (got) cardio_unlock();
 	return r;
 }
-#define GUARD1(call) do { if (!is_card(a)) return call; int e = begin(); if (e) return e; int r = call; cardio_unlock(); return r; } while (0)
+#define GUARD1(call) do { if (!is_card(a)) return call; int e = begin(1); if (e) return e; int r = call; cardio_unlock(); return r; } while (0)
 int __wrap_sceIoRemove(const char *a) { GUARD1(__real_sceIoRemove(a)); }
 int __wrap_sceIoRename(const char *a, const char *b) { GUARD1(__real_sceIoRename(a, b)); }
 int __wrap_sceIoMkdir(const char *a, SceMode m) { GUARD1(__real_sceIoMkdir(a, m)); }
