@@ -25,6 +25,7 @@
 #include "device.h"
 #include "usb.h"
 #include "devlink.h"
+#include "wifilink.h"
 #include "pspurp_remote.h"
 #include "theme.h"
 #include "sfx.h"
@@ -438,6 +439,7 @@ static void pw_cb_release(void) {
 /* every chain-load goes through here: no callback of ours stays registered across the LoadExec */
 static int launch_exec(const char *dir, const char *eboot, const char *const *argv, int argc, char *err, int errlen) {
 	pw_cb_release();
+	wifilink_stop();   /* a clean goodbye to the PC (LoadExec would cut it; the link's watchdog then detaches) */
 	int r = launch_eboot(dir, eboot, argv, argc, err, errlen);
 	pw_cb_register();   /* still here: the launch failed */
 	return r;
@@ -2481,6 +2483,7 @@ static int usb_apply_pending_why(char *why, int wn) {
 static int usb_apply_pending(void) { return usb_apply_pending_why(NULL, 0); }
 
 static void usb_enter(const char *why) {
+	wifilink_stop();
 	if (usb_mode) return;
 	if (strcmp(launch_root(), "ms0:")) {
 		/* USB storage here exports the Memory Stick (msstor), not the PSP Go's internal storage PSPURP runs from */
@@ -3232,6 +3235,27 @@ static void link_watch(int held) {
 		usb_enter("link missing");
 	}
 }
+/* pspurp-link over WiFi (wifilink.c): link.ini wifi=1, cable out -> link (user mode) + pspurp_wnet.prx */
+static void wifi_watch(int held) {
+	static unsigned t;
+	static int failed;
+	if (!st.link_auto || starting || !wifilink_wanted()) return;
+	if (now_ms - t < 1000) return;
+	t = now_ms;
+	int cable = devlink_loaded() ? (sceUsbGetState() & USB_ST_CABLE) != 0 : link_cable;
+	if (cable || usb_mode) {
+		if (wifilink_loaded()) { wifilink_stop(); logf_("wifi: link stopped (%s)", cable ? "cable in" : "usb mode"); }
+		failed = 0;
+		return;
+	}
+	if (wifilink_loaded() || failed || held) return;
+	if (!devlink_loaded()) link_start("wifi");
+	if (!devlink_loaded()) { failed = 1; logf_("wifi: no link (%s)", link_err); return; }
+	int r = wifilink_start();
+	if (r < 0) { failed = 1; logf_("wifi: %s", wifilink_error()); return; }
+	logf_("wifi: pspurp_wnet started (log: PSPURPLINK/wnet.log)");
+}
+
 /* the link is up with the cable in, but no PC answered on it (no PSPURP app / relay: Windows, a plain Linux):
  * after 10 s the old USB storage connect, once per plug-in, so the PC still sees the card. The link stays loaded
  * (the storage swap takes it off the bus and puts it back after the eject), so a PC app started later finds it. */
@@ -3915,6 +3939,7 @@ int main(int argc, char *argv[]) {
 		xfer_poll();
 		link_watch(held);
 		link_nohost_watch(held);
+		wifi_watch(held);
 		if (!held) {   /* journal: the PC's acks (host0: at once, journal.ack every 5 s while linked), state changes */
 			static unsigned t_ack, t_st;
 			unsigned a = pspurp_remote_journal_ack();
