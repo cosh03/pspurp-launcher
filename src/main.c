@@ -3242,7 +3242,12 @@ static void wifi_watch(int held) {
 	if (!st.link_auto || starting || !wifilink_wanted()) return;
 	if (now_ms - t < 1000) return;
 	t = now_ms;
-	int cable = devlink_loaded() ? (sceUsbGetState() & USB_ST_CABLE) != 0 : link_cable;
+	/* the bus driver is up (cable watch or link): read the cable itself (link_cable is not set yet at boot; the
+	 * 2026-12-10 Slim boot with the cable in started WiFi). The first 3 s after boot: wait for the bus. */
+	static unsigned t0;
+	if (!t0) t0 = now_ms | 1;
+	if ((int)(now_ms - t0) < 3000) return;
+	int cable = (sceUsbGetState() & USB_ST_CABLE) != 0;
 	if (cable || usb_mode) {
 		if (wifilink_loaded()) { wifilink_stop(); logf_("wifi: link stopped (%s)", cable ? "cable in" : "usb mode"); }
 		failed = 0;
