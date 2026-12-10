@@ -9,7 +9,7 @@
 #include "wifilink.h"
 
 static SceUID mod = -1;
-static int wanted = -1;
+static int wanted = -1, stopping;
 static char last_err[96];
 
 int wifilink_wanted(void) {
@@ -44,13 +44,35 @@ int wifilink_start(void) {
 	return 0;
 }
 
-/* pspurp_wnet's module_stop waits for its net teardown (<= 15 s) and answers 1 when it could not finish: then it
- * stays loaded (unloading running code froze the Slim, 2026-12-10) and the next stop tries again. */
-void wifilink_stop(void) {
-	if (mod < 0) return;
+/* pspurp_wnet's module_stop only asks its threads to stop and answers 1 ("busy") until its main thread has left the
+ * net libraries: its teardown unloads the net modules, which the module manager cannot do while it runs our
+ * sceKernelStopModule (waiting inside module_stop deadlocked; unloading early ran freed code: the 2026-12-10 Slim
+ * Off freeze). So ask again every 100 ms; 0 = stopped and unloaded. */
+static int stop_try(void) {
+	if (mod < 0) return 0;
 	int st = 0;
 	int r = sceKernelStopModule(mod, 0, NULL, &st, NULL);
-	if (r < 0 || st != 0) { snprintf(last_err, sizeof last_err, "wnet stop %08X/%d, kept loaded", (unsigned)r, st); return; }
+	if (r < 0 || st != 0) { snprintf(last_err, sizeof last_err, "wnet stopping %08X/%d", (unsigned)r, st); return 1; }
+	sceKernelUnloadModule(mod);
+	mod = -1; stopping = 0;
+	return 0;
+}
+
+/* blocking (LoadExec, cable in, USB mode): up to 10 s, usually 1-2 s */
+void wifilink_stop(void) {
+	for (int i = 0; i < 100 && stop_try(); i++) sceKernelDelayThread(100000);
+}
+
+/* Settings Off: no UI freeze; wifilink_poll() from the main loop finishes it */
+void wifilink_stop_async(void) { if (mod >= 0) { stopping = 1; stop_try(); } }
+int wifilink_poll(void) {
+	static unsigned t;
+	if (!stopping) return 0;
+	unsigned now = sceKernelGetSystemTimeLow();
+	if (now - t < 150000) return 1;
+	t = now;
+	return stop_try();
+}
 	sceKernelUnloadModule(mod);
 	mod = -1;
 }
@@ -91,6 +113,6 @@ int wifilink_set(int on) {
 	int r = sceIoRename(tmp, path);
 	if (r < 0) return r;
 	wanted = on ? 1 : 0; gen++;
-	if (!on) wifilink_stop();
+	if (!on) wifilink_stop_async();
 	return 0;
 }

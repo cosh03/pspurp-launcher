@@ -3240,6 +3240,7 @@ static void link_watch(int held) {
 static void wifi_watch(int held) {
 	static unsigned t;
 	static int failed, gen;
+	if (wifilink_poll()) return;   /* Settings Off: pspurp_wnet still shutting its network down */
 	if (gen != wifilink_gen()) { gen = wifilink_gen(); failed = 0; }
 	if (!st.link_auto || starting || !wifilink_wanted()) return;
 	if (now_ms - t < 1000) return;
