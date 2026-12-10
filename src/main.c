@@ -341,10 +341,12 @@ static const char *card_mb_text(char *b, int n, double mb) {
 static void pw_cb_release(void);
 static int exit_callback(int a, int b, void *c) {
 	exit_requested = 1;
+	logf_("exit: callback (wifi link %s)", wifilink_loaded() ? "running" : "off");   /* evidence: HW quits left no exit line */
+	log_flush();
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
 	/* pspurp_wnet must be stopped before the exit: a WiFi link left running at sceKernelExitGame powered the Slim
 	 * off (2026-12-10 18:15, quit to XMB with the WiFi link on); waits for the main loop's stop when it runs one */
-	wifilink_stop();
+	if (wifilink_loaded()) { wifilink_stop(); logf_("exit: callback stopped the wifi link%s", wifilink_loaded() ? " (still busy)" : ""); log_flush(); }
 	pw_cb_release();
 	cardio_lock(5000);   /* never quit in the middle of a card write; kept: nothing else starts one now */
 	sceKernelExitGame();
