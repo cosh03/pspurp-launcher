@@ -3269,6 +3269,12 @@ static void wifi_watch(int held) {
 	if (!st.link_auto || starting || !wifilink_wanted()) return;
 	if (now_ms - t < 1000) return;
 	t = now_ms;
+	/* stopped by the menu plugin for the system HOME dialog: not again while that dialog may still Quit (its
+	 * handover gives HOME back after <= 60 s) */
+	static unsigned gone_t;
+	if (wifilink_gone()) { gone_t = now_ms | 1; logf_("wifi: link stopped from outside (HOME dialog); restart in 60 s"); }
+	if (gone_t && now_ms - gone_t < 60000) return;
+	gone_t = 0;
 	/* the bus driver is up (cable watch or link): read the cable itself (link_cable is not set yet at boot; the
 	 * 2026-12-10 Slim boot with the cable in started WiFi). The first 3 s after boot: wait for the bus. */
 	static unsigned t0;

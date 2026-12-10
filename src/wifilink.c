@@ -54,8 +54,22 @@ int wifilink_start(void) {
  * net libraries: its teardown unloads the net modules, which the module manager cannot do while it runs our
  * sceKernelStopModule (waiting inside module_stop deadlocked; unloading early ran freed code: the 2026-12-10 Slim
  * Off freeze). So ask again every 100 ms; 0 = stopped and unloaded. */
+/* the menu plugin stops pspurp_wnet itself when the system HOME dialog opens (its Quit never runs our exit code:
+ * HW Slim 2026-12-10, a running WiFi link at that exit powered the PSP off): the id is gone then. 1 = it was. */
+int wifilink_gone(void) {
+	if (mod < 0) return 0;
+	SceKernelModuleInfo info;
+	memset(&info, 0, sizeof info);
+	info.size = sizeof info;
+	if (sceKernelQueryModuleInfo(mod, &info) >= 0) return 0;
+	mod = -1; stopping = 0; net_up = 0;
+	snprintf(last_err, sizeof last_err, "wnet stopped from outside");
+	return 1;
+}
+
 static int stop_try(void) {
 	if (mod < 0) return 0;
+	if (wifilink_gone()) return 0;
 	int st = 0;
 	int r = sceKernelStopModule(mod, 0, NULL, &st, NULL);
 	if (r < 0 || st != 0) { snprintf(last_err, sizeof last_err, "wnet stopping %08X/%d", (unsigned)r, st); return 1; }
