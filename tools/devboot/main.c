@@ -6,6 +6,7 @@
 #include <pspkernel.h>
 #include <psploadexec_kernel.h>
 #include <pspmodulemgr.h>
+#include <psploadcore.h>
 #include <string.h>
 
 PSP_MODULE_INFO("PSPURPDevBoot", 0x1000, 1, 0);
@@ -16,23 +17,17 @@ static char path[256] = "ms0:/PSP/GAME/PSPURP/EBOOT.PBP";
  * running (threads in the net libraries) hung the Slim at this restart and powered it off at an exit (2026-12-10).
  * Its module_stop answers 1 (busy) until its threads have left the net modules: ask again every 100 ms, <= 10 s. */
 static void wnet_stop(void) {
-	SceUID ids[128];
-	int n = 0;
-	if (sceKernelGetModuleIdList(ids, sizeof ids, &n) < 0) return;
-	if (n > 128) n = 128;
-	for (int i = 0; i < n; i++) {
-		SceKernelModuleInfo mi;
-		memset(&mi, 0, sizeof mi);
-		mi.size = sizeof mi;
-		if (sceKernelQueryModuleInfo(ids[i], &mi) < 0 || strcmp(mi.name, "PSPURPWNet")) continue;
-		for (int t = 0; t < 100; t++) {
-			int st = 0, r = sceKernelStopModule(ids[i], 0, NULL, &st, NULL);
-			if (r >= 0 && st == 0) { sceKernelUnloadModule(ids[i]); Kprintf("pspurp_boot: wnet stopped\n"); return; }
-			sceKernelDelayThread(100000);
-		}
-		Kprintf("pspurp_boot: wnet still busy after 10 s\n");
-		return;
+	/* by name (loadcore): a module id list from kernel mode holds every kernel module too (a 128-entry list
+	 * could miss the last-loaded wnet) */
+	SceModule *m = sceKernelFindModuleByName("PSPURPWNet");
+	if (!m) return;
+	SceUID id = m->modid;
+	for (int t = 0; t < 100; t++) {
+		int st = 0, r = sceKernelStopModule(id, 0, NULL, &st, NULL);
+		if (r >= 0 && st == 0) { sceKernelUnloadModule(id); Kprintf("pspurp_boot: wnet stopped\n"); return; }
+		sceKernelDelayThread(100000);
 	}
+	Kprintf("pspurp_boot: wnet still busy after 10 s\n");
 }
 
 static int boot(SceSize args, void *argp) {
