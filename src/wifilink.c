@@ -73,9 +73,6 @@ int wifilink_poll(void) {
 	t = now;
 	return stop_try();
 }
-	sceKernelUnloadModule(mod);
-	mod = -1;
-}
 
 static int gen;
 int wifilink_gen(void) { return gen; }
