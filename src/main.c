@@ -2066,7 +2066,7 @@ static void draw_panel(void) {
 			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
 			"USB storage now (file manager, big copies). Back to the link after Eject.",
 			"Cable in: PSPURP on your PC syncs over the link, no USB mode.",
-			"Cable out: link to PSPURP on your PC over WiFi (Network Settings profile).",
+			"Cable out: link to PSPURP on your PC over WiFi.",
 			"PSPURP on your PC sets the PSP's clock and time zone.",
 			"Link with shell, console and crash logs. L+R+Select.",
 			"Launcher and players log more. Always on in developer mode.",
