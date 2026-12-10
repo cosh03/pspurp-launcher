@@ -11,6 +11,10 @@
 static SceUID mod = -1;
 static int wanted = -1, stopping;
 static char last_err[96];
+/* pspurp_wnet writes 1 here while its relay session is attached to the link (argv "up=0x<addr>"; an older wnet
+ * ignores it: then host0: never counts as up over WiFi, as before) */
+static volatile int net_up __attribute__((aligned(4)));
+int wifilink_connected(void) { return mod >= 0 && net_up; }
 
 int wifilink_wanted(void) {
 	if (wanted >= 0) return wanted;
@@ -38,6 +42,8 @@ int wifilink_start(void) {
 	if (id < 0) { snprintf(last_err, sizeof last_err, "wnet load %08X", (unsigned)id); return id; }
 	char args[300]; int n = snprintf(args, sizeof args, "%s", prx) + 1;
 	n += snprintf(args + n, sizeof args - n, "%s", dir) + 1;
+	n += snprintf(args + n, sizeof args - n, "up=0x%08X", (unsigned)&net_up) + 1;
+	net_up = 0;
 	int st = 0, r = sceKernelStartModule(id, n, args, &st, NULL);
 	if (r < 0) { sceKernelUnloadModule(id); snprintf(last_err, sizeof last_err, "wnet start %08X", (unsigned)r); return r; }
 	mod = id; last_err[0] = 0;
@@ -54,13 +60,18 @@ static int stop_try(void) {
 	int r = sceKernelStopModule(mod, 0, NULL, &st, NULL);
 	if (r < 0 || st != 0) { snprintf(last_err, sizeof last_err, "wnet stopping %08X/%d", (unsigned)r, st); return 1; }
 	sceKernelUnloadModule(mod);
-	mod = -1; stopping = 0;
+	mod = -1; stopping = 0; net_up = 0;
 	return 0;
 }
 
-/* blocking (LoadExec, cable in, USB mode): up to 10 s, usually 1-2 s */
+/* blocking (LoadExec, exit, cable in, USB mode): up to 10 s, usually 1-2 s. A second caller (the exit callback
+ * next to the main loop's exit) waits for the first one instead of stopping the same module twice. */
 void wifilink_stop(void) {
+	static volatile int busy;
+	if (busy) { for (int i = 0; i < 110 && busy; i++) sceKernelDelayThread(100000); return; }
+	busy = 1;
 	for (int i = 0; i < 100 && stop_try(); i++) sceKernelDelayThread(100000);
+	busy = 0;
 }
 
 /* Settings Off: no UI freeze; wifilink_poll() from the main loop finishes it */

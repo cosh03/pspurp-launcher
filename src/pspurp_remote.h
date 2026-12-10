@@ -33,6 +33,9 @@ void pspurp_remote_set_extra(const char *kv);
  * "journal ack" only (no remote buttons / launches unless dev); calls hook (on the poller thread) every pass
  * while host0: is up, for the hello / journal copies. dev = 1 also takes press / launch. */
 int pspurp_remote_start_link(int dev, void (*hook)(void));
+/* a second transport for host0: (the launcher's pspurp-link over WiFi): fn() = 1 while it is connected. Then
+ * host0: counts as up without the USB connection (same 1.5 s settle); NULL = USB only (default) */
+void pspurp_remote_set_link_up(int (*fn)(void));
 /* a pending "<seq> pending apply" (once): 1, else 0 */
 int pspurp_remote_pending_apply(void);
 /* a pending "<seq> journal ack <n>" (once): n, else 0 */

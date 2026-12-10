@@ -13,3 +13,5 @@ gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal_stub -o tests/test_home tests/test_home.c
 ./tests/test_home
 make -s -C tests/controls
+gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/remote_stub -o tests/test_remote tests/test_remote.c
+./tests/test_remote

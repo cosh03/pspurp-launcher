@@ -47,6 +47,7 @@ static volatile int pending_apply;
 static volatile int link_user = 0;     /* started by pspurp_remote_start_link without the developer extras */
 static volatile unsigned journal_ack;
 static void (*link_hook)(void);
+static int (*link_up_fn)(void);        /* another transport for host0: (WiFi), pspurp_remote_set_link_up */
 static volatile int storage_pending;
 static char launch_id[48];
 static volatile int launch_pending;
@@ -147,10 +148,12 @@ static void parse_line(const char *p) {
 
 /* host0: only once PSPLink's usbhostfs has a live link: USB connection established (0x002) for 1.5 s in a
  * row. Opening host0: while PSPLink was still bringing its link up (state 0x221: cable in, not yet
- * established, e.g. right after restart-launcher.sh) powered the PSP off. */
+ * established, e.g. right after restart-launcher.sh) powered the PSP off. Or the other transport (the
+ * launcher's WiFi link: link_up_fn) connected for 1.5 s. */
 static unsigned long long up_since;   /* 0 = link not (yet) seen up; reset by a pause (sleep: the link restarts) */
 static int link_ready(void) {
-	if (!(sceUsbGetState() & 0x002)) { up_since = 0; return 0; }
+	int (*alt)(void) = link_up_fn;
+	if (!(sceUsbGetState() & 0x002) && !(alt && alt())) { up_since = 0; return 0; }
 	if (!up_since) up_since = now_us();
 	return now_us() - up_since >= 1500000;
 }
@@ -266,6 +269,7 @@ int pspurp_remote_start_link(int dev, void (*hook)(void)) {
 int pspurp_remote_pending_apply(void) { int a = pending_apply; pending_apply = 0; return a; }
 unsigned pspurp_remote_journal_ack(void) { unsigned a = journal_ack; journal_ack = 0; return a; }
 
+void pspurp_remote_set_link_up(int (*fn)(void)) { link_up_fn = fn; up_since = 0; }
 int pspurp_remote_active(void) { return active; }
 void pspurp_remote_pause(int p) { paused = p; if (p) up_since = 0; }
 

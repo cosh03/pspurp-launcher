@@ -2,6 +2,7 @@
 #define WIFILINK_H
 int wifilink_wanted(void);      /* link.ini wifi=1 (read once) */
 int wifilink_loaded(void);
+int wifilink_connected(void);   /* pspurp_wnet has a relay session attached to the link (host0: over WiFi) */
 int wifilink_start(void);       /* < 0: error, see wifilink_error() */
 void wifilink_stop(void);       /* blocking, <= 10 s */
 void wifilink_stop_async(void); /* ask; wifilink_poll() each frame finishes it */

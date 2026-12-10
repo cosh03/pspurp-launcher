@@ -328,6 +328,12 @@ static void players_txt_write(void) {
 #define dbg_(...) do { if (dbg_file) logf_(__VA_ARGS__); } while (0)
 
 static unsigned ms_now(void) { return (unsigned)(sceKernelGetSystemTimeWide() / 1000); }
+/* card space for the screen: MB below 1 GB ("39 MB", was "0.0 GB" = read as nothing left), else "3.7 GB" */
+static const char *card_mb_text(char *b, int n, double mb) {
+	if (mb < 1024) snprintf(b, n, "%.0f MB", mb < 0 ? 0 : mb);
+	else snprintf(b, n, "%.1f GB", mb / 1024);
+	return b;
+}
 
 /* ---------------------------------------------------------------- HOME */
 /* HOME -> "Quit game? Yes" always leaves to the XMB, like any PSP game: the players do the same (they write
@@ -336,6 +342,9 @@ static void pw_cb_release(void);
 static int exit_callback(int a, int b, void *c) {
 	exit_requested = 1;
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
+	/* pspurp_wnet must be stopped before the exit: a WiFi link left running at sceKernelExitGame powered the Slim
+	 * off (2026-12-10 18:15, quit to XMB with the WiFi link on); waits for the main loop's stop when it runs one */
+	wifilink_stop();
 	pw_cb_release();
 	cardio_lock(5000);   /* never quit in the middle of a card write; kept: nothing else starts one now */
 	sceKernelExitGame();
@@ -1437,7 +1446,8 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 		snprintf(v, sizeof v, "%d %%%s", dev.battery_percent, DEVICE_CHARGER(&dev) ? "  \xC2\xB7  charger connected" : "  \xC2\xB7  on battery");
 	else snprintf(v, sizeof v, "%s", DEVICE_CHARGER(&dev) ? "No battery  \xC2\xB7  charger connected" : "Unknown");
 	sys_line(y += 22, "Battery", v, C_TEXT2, a);
-	if (dev.ms_total_mb > 0) snprintf(v, sizeof v, "%.1f GB free of %.1f GB", dev.ms_free_mb / 1024, dev.ms_total_mb / 1024);
+	if (dev.ms_total_mb > 0) { char f1[16], f2[16];
+		snprintf(v, sizeof v, "%s free of %s", card_mb_text(f1, sizeof f1, dev.ms_free_mb), card_mb_text(f2, sizeof f2, dev.ms_total_mb)); }
 	else snprintf(v, sizeof v, "unknown");
 	sys_line(y += 22, "Memory Stick", v, C_TEXT2, a);
 	y += 30;
@@ -2181,8 +2191,9 @@ static void read_ms_space(void) {
 	ms_free[0] = 0;
 	if (sceIoDevctl(launch_root(), 0x02425818, &p, sizeof p, NULL, 0) < 0) return;
 	double cl = (double)info.sector_size * info.sectors_per_cluster;
-	double fr = info.free_clusters * cl / (1024.0 * 1024 * 1024), tot = info.max_clusters * cl / (1024.0 * 1024 * 1024);
-	snprintf(ms_free, sizeof ms_free, "Memory Stick  \xC2\xB7  %.1f GB free of %.1f GB", fr, tot);
+	double fr = info.free_clusters * cl / (1024.0 * 1024), tot = info.max_clusters * cl / (1024.0 * 1024);
+	char f1[16], f2[16];
+	snprintf(ms_free, sizeof ms_free, "Memory Stick  \xC2\xB7  %s free of %s", card_mb_text(f1, sizeof f1, fr), card_mb_text(f2, sizeof f2, tot));
 }
 
 /* ---------------------------------------------------------------- launching */
@@ -2741,6 +2752,7 @@ static void dev_start(int from_combo) {
 	pspurp_remote_set_game("launcher", "launcher");
 	pspurp_remote_set_log(owner_log_line);
 	remote_seq_restore();
+	pspurp_remote_set_link_up(wifilink_connected);   /* host0: over WiFi too (wifi_watch starts pspurp_wnet) */
 	pspurp_remote_start_link(1, link_hook);   /* remote input + the hello / journal copies */
 	logf_("dev: remote input %s", pspurp_remote_active() ? "polling host0:/pspurp-input" : "off");
 	logf_("dev: sleep: power callback %08X, no power lock (the link stops in the suspend callback)", (unsigned)pw_cb_code);
@@ -3097,10 +3109,12 @@ static int hello_text(char *b, int n) {
 	return snprintf(b, n,
 	                "pspurp-hello=1\ncard_id=%s\nlauncher=%s\nlink=%s\nlink_mode=%s\nrunning=launcher\ngame=-\n"
 	                "card_free_mb=%ld\ncard_total_mb=%ld\ncard_free_clusters=%u\ncard_cluster_kb=%u\nbattery=%d\ncharging=%d\nac=%d\n"
-	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\ntz_offset_min=%d\ndst=%d\nclock_sync=%d\nmodel=%s\ndev=%d\n",
+	                "journal_id=%u\njournal_head=%u\njournal_base=%u\npsp_time=%u\ntz_offset_min=%d\ndst=%d\nclock_sync=%d\nmodel=%s\ndev=%d\n"
+	                "link_via=%s\n",
 	                card_id, PSPURP_VERSION, lv, devlink_dev_mode() ? "dev" : "user",
 	                fmb, tmb, fcl, clkb, bat < 0 ? -1 : bat, chg, ac, id, head, base, pj_unix_now(),
-	                sys_tz(), sys_dst(), st.clock_sync, device_model_name(dev.model), dev_on);
+	                sys_tz(), sys_dst(), st.clock_sync, device_model_name(dev.model), dev_on,
+	                (sceUsbGetState() & 0x002) ? "usb" : wifilink_connected() ? "wifi" : "-");
 }
 static void link_hook(void) {
 	static unsigned hello_t, pushed_changes = 0xFFFFFFFF;
@@ -3214,6 +3228,7 @@ static void link_start(const char *why) {
 	      devlink_resident() ? " (already running)" : "", sceUsbGetState());
 	pspurp_remote_set_game("launcher", "launcher");
 	remote_seq_restore();
+	pspurp_remote_set_link_up(wifilink_connected);
 	pspurp_remote_start_link(0, link_hook);
 	hello_dirty = 1;
 }
@@ -4084,6 +4099,10 @@ int main(int argc, char *argv[]) {
 		jr_state(1);
 		logf_("exit (HOME)");
 		log_flush();
+	}
+	if (wifilink_loaded()) {   /* see exit_callback */
+		wifilink_stop();
+		if (!was_usb) { logf_("wifi: link stopped (exit)%s", wifilink_loaded() ? ", still busy" : ""); log_flush(); }
 	}
 	covers_shutdown();
 	gfx_term();
