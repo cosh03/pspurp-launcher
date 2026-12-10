@@ -5,4 +5,6 @@ int wifilink_loaded(void);
 int wifilink_start(void);       /* < 0: error, see wifilink_error() */
 void wifilink_stop(void);
 const char *wifilink_error(void);
+int wifilink_set(int on);       /* Settings: link.ini wifi= rewrite, at once (Off stops wnet) */
+int wifilink_gen(void);         /* bumped by wifilink_set: wifi_watch retries after a failure */
 #endif

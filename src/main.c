@@ -139,8 +139,8 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO, P_SYNC };
-#define SETTINGS_ROWS 11
-enum { SR_BADGES, SR_SOUNDS, SR_LOGO, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_CLOCK, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
+#define SETTINGS_ROWS 12
+enum { SR_BADGES, SR_SOUNDS, SR_LOGO, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_WIFI, SR_CLOCK, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -2056,7 +2056,7 @@ static void draw_panel(void) {
 		gfx_text(FACE_I, 56 + text_width(FACE_D, "SETTINGS") + 8, baseline_mid(FACE_I, 50 + rise), "v" PSPURP_VERSION, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
 		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Show the phoenix logo", "PICO-8 buttons", "Connect as USB drive",
-		                                          "PC link when the cable is in", "Sync clock with PC", "Developer mode",
+		                                          "PC link when the cable is in", "WiFi link (cable out)", "Sync clock with PC", "Developer mode",
 		                                          "Detailed logs", "Reload library", "System"};
 		const char *HELP[SETTINGS_ROWS] = {
 			"System name on each cover.",
@@ -2066,6 +2066,7 @@ static void draw_panel(void) {
 			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
 			"USB storage now (file manager, big copies). Back to the link after Eject.",
 			"Cable in: PSPURP on your PC syncs over the link, no USB mode.",
+			"Cable out: link to PSPURP on your PC over WiFi (Network Settings profile).",
 			"PSPURP on your PC sets the PSP's clock and time zone.",
 			"Link with shell, console and crash logs. L+R+Select.",
 			"Launcher and players log more. Always on in developer mode.",
@@ -2073,16 +2074,16 @@ static void draw_panel(void) {
 			"Model, firmware, CFW, battery, CFW installers.",
 		};
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 58 + i * 13 + rise;   /* 11 rows of 13 px above the help line (y 210) */
-			if (i == panel_row) sel_row(52, y, 376, 13, a);
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 6.5f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			float y = 58 + i * 12 + rise;   /* 12 rows of 12 px above the help line (y 210) */
+			if (i == panel_row) sel_row(52, y, 376, 12, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 6.0f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
 			              : i == SR_LOGO ? (st.logo ? "On" : "Off")
-			              : i == SR_USB_AUTO ? (st.link_auto ? "On" : "Off") : i == SR_CLOCK ? (st.clock_sync ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
+			              : i == SR_USB_AUTO ? (st.link_auto ? "On" : "Off") : i == SR_WIFI ? (wifilink_wanted() ? (wifilink_loaded() ? "On (running)" : "On") : "Off") : i == SR_CLOCK ? (st.clock_sync ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
 			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
 			              : i == SR_P8BTN ? (st.p8_primary ? "Primary on Cross" : "Match symbols")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 6.5f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 6.0f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
 		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
 			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 210 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
@@ -3238,7 +3239,8 @@ static void link_watch(int held) {
 /* pspurp-link over WiFi (wifilink.c): link.ini wifi=1, cable out -> link (user mode) + pspurp_wnet.prx */
 static void wifi_watch(int held) {
 	static unsigned t;
-	static int failed;
+	static int failed, gen;
+	if (gen != wifilink_gen()) { gen = wifilink_gen(); failed = 0; }
 	if (!st.link_auto || starting || !wifilink_wanted()) return;
 	if (now_ms - t < 1000) return;
 	t = now_ms;
@@ -3623,6 +3625,15 @@ static void handle_input(const Input *in) {
 				logf_("link: when the cable is in: %s", st.link_auto ? "on" : "off");
 				if (st.link_auto && !dev_on) usb_auto_arm();
 				if (!st.link_auto && devlink_loaded()) show_toast("The link stays until PSPURP restarts");
+			}
+			if (panel_row == SR_WIFI && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
+				int on = !wifilink_wanted();
+				sfx_play(SFX_TOGGLE);
+				int r = wifilink_set(on);
+				logf_("settings: wifi link %s%s", on ? "on" : "off", r < 0 ? " (link.ini not written)" : "");
+				if (r < 0) show_toast("Could not write link.ini");
+				else if (on && !st.link_auto) show_toast("Also needs: PC link when the cable is in");
+				else if (on) show_toast("WiFi link on: starts with the cable out");
 			}
 			if (panel_row == SR_CLOCK && ((in->pressed & PSP_CTRL_CROSS) || in->rep_lr)) {
 				st.clock_sync = !st.clock_sync;

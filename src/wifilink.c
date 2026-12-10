@@ -51,3 +51,43 @@ void wifilink_stop(void) {
 	sceKernelUnloadModule(mod);
 	mod = -1;
 }
+
+static int gen;
+int wifilink_gen(void) { return gen; }
+
+/* Settings > WiFi link: rewrite only the wifi= line of link.ini (appended when missing; the other keys and comments
+ * stay), via a temp file so a power cut never leaves half a link.ini. Takes effect at once: Off stops pspurp_wnet,
+ * On lets wifi_watch start it on its next tick (cable out). 0 ok, < 0 = the file could not be written. */
+int wifilink_set(int on) {
+	char path[160], tmp[168];
+	snprintf(path, sizeof path, "%s", rootp(DEVLINK_OURS_DIR "/link.ini"));
+	snprintf(tmp, sizeof tmp, "%s.tmp", path);
+	static char b[4096], o[4200];
+	int n = 0, m = 0, done = 0;
+	SceUID f = sceIoOpen(path, PSP_O_RDONLY, 0);
+	if (f >= 0) { n = sceIoRead(f, b, sizeof b - 1); sceIoClose(f); }
+	b[n > 0 ? n : 0] = 0;
+	for (char *l = b; l && *l; ) {
+		char *nl = strchr(l, '\n');
+		int len = nl ? (int)(nl - l) + 1 : (int)strlen(l);
+		if (!strncmp(l, "wifi=", 5)) {
+			if (!done) m += snprintf(o + m, sizeof o - m, "wifi=%d\n", on ? 1 : 0);
+			done = 1;
+		} else if (m + len < (int)sizeof o) { memcpy(o + m, l, len); m += len; }
+		l = nl ? nl + 1 : NULL;
+	}
+	if (!done) {
+		if (m > 0 && o[m - 1] != '\n') o[m++] = '\n';
+		m += snprintf(o + m, sizeof o - m, "wifi=%d\n", on ? 1 : 0);
+	}
+	f = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0666);
+	if (f < 0) return f;
+	int w = sceIoWrite(f, o, m); sceIoClose(f);
+	if (w != m) { sceIoRemove(tmp); return -1; }
+	sceIoRemove(path);
+	int r = sceIoRename(tmp, path);
+	if (r < 0) return r;
+	wanted = on ? 1 : 0; gen++;
+	if (!on) wifilink_stop();
+	return 0;
+}
