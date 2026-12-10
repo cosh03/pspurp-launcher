@@ -16,6 +16,12 @@
  * The launcher also runs it without dev.txt for the everyday link (pspurp_remote_start_link): then only
  * storage / journal commands count.
  * A seq not seen before starts the command; a press lasts <ms> from when the PSP first read it.
+ * One-shot: press / launch / storage lines already in the file at the poller's first read (since this module
+ * was loaded) are only marked seen, never run: they were written for an earlier launcher or a game (a stale
+ * "storage open" switched a launcher started minutes later to USB storage mid-write, Street 2026-12-10). A
+ * missing file (0x80010002) at the first read counts as that first read. "storage open" also expires when the
+ * launcher has not taken it within STORAGE_TTL_US (the PC app gives up after 25 s). journal ack / pending apply
+ * are idempotent and still run from the first read.
  *
  * Owner detection: apply() looks at the HARDWARE pad (before the remote buttons are ORed in). A real press or a
  * stick movement past the dead zone is the owner. The poller then rewrites host0:/pspurp-owner (at most every
@@ -49,6 +55,9 @@ static volatile unsigned journal_ack;
 static void (*link_hook)(void);
 static int (*link_up_fn)(void);        /* another transport for host0: (WiFi), pspurp_remote_set_link_up */
 static volatile int storage_pending;
+static volatile unsigned long long storage_t;   /* when storage_pending was set */
+#define STORAGE_TTL_US 20000000ULL
+static volatile int first_read_done;           /* 0 until the poller read (or missed) host0:/pspurp-input once */
 static char launch_id[48];
 static volatile int launch_pending;
 
@@ -118,9 +127,11 @@ static void parse_line(const char *p) {
 		return;
 	}
 	if (link_user && !streq(w, "storage")) return;   /* the everyday link: no remote buttons / launches */
+	int stale = !first_read_done;   /* there before this module started: mark seen, don't run */
 	if (streq(w, "press")) {
 		if (seq == last_seq[0]) return;
 		last_seq[0] = seq;
+		if (stale) return;
 		char a[16], b[16], c[16], d[16];
 		p = word(p, a, sizeof a);
 		p = word(p, b, sizeof b);
@@ -136,13 +147,15 @@ static void parse_line(const char *p) {
 	} else if (streq(w, "launch")) {
 		if (seq == last_seq[1]) return;
 		last_seq[1] = seq;
+		if (stale) return;
 		word(p, launch_id, sizeof launch_id);
 		if (launch_id[0]) launch_pending = 1;
 	} else if (streq(w, "storage")) {
 		if (seq == last_seq[2]) return;
 		last_seq[2] = seq;
+		if (stale) return;
 		word(p, w, sizeof w);
-		if (streq(w, "open")) storage_pending = 1;
+		if (streq(w, "open")) { storage_t = now_us(); storage_pending = 1; }
 	}
 }
 
@@ -206,10 +219,13 @@ static int poller(SceSize args, void *argp) {
 	for (;;) {
 		if (paused) { sceKernelDelayThread(200000); continue; }
 		if (!link_ready()) { sceKernelDelayThread(200000); continue; }
-		status_write();
+		/* the status (which the PC app waits for before it sends a command) only after the first read, so no
+		 * command written for this launcher can land in the stale first read */
+		if (first_read_done) status_write();
 		if (link_hook) link_hook();
 		SceUID fd = sceIoOpen("host0:/pspurp-input", PSP_O_RDONLY, 0);
 		if (fd < 0) {
+			if (fd == (int)0x80010002) first_read_done = 1;   /* no command file: anything written later is new */
 			/* 0x80020321: no host0: device (PSPLink not loaded yet) */
 			sceKernelDelayThread(fd == (int)0x80020321 ? 1000000 : 50000);
 			continue;
@@ -229,6 +245,7 @@ static int poller(SceSize args, void *argp) {
 				}
 			}
 		}
+		if (n >= 0) first_read_done = 1;
 		sceKernelDelayThread(link_user ? 250000 : 50000);
 	}
 	return 0;
@@ -307,7 +324,7 @@ void pspurp_remote_apply(SceCtrlData *pad) {
 int pspurp_remote_storage(void) {
 	if (!storage_pending) return 0;
 	storage_pending = 0;
-	return 1;
+	return now_us() - storage_t <= STORAGE_TTL_US;   /* not taken in time (a panel, a busy frame): dropped */
 }
 unsigned pspurp_remote_storage_seq(void) { return last_seq[2]; }
 void pspurp_remote_storage_seen(unsigned seq) { last_seq[2] = seq; }

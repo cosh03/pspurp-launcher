@@ -36,6 +36,22 @@ int main(void) {
 	/* either transport keeps it up: WiFi gone while USB is established */
 	step(1500); assert(link_ready()); usb_state = 0x002; wifi_up = 0; assert(link_ready());
 	pspurp_remote_set_link_up(NULL); usb_state = 0; wifi_up = 1; assert(!link_ready());
+
+	/* one-shot commands: lines already in host0:/pspurp-input at the first read are seen, not run (a stale
+	 * "storage open" left for an earlier launcher / while a game ran) */
+	assert(!first_read_done);
+	parse_line("7 storage open"); parse_line("8 launch abc"); parse_line("9 press 4000 -1 -1 120");
+	assert(!pspurp_remote_storage() && pspurp_remote_storage_seq() == 7);
+	{ char id[48]; assert(!pspurp_remote_launch(id, sizeof id)); }
+	assert(!r_until);
+	parse_line("3 journal ack 5"); assert(journal_ack == 5);   /* idempotent ones still count */
+	first_read_done = 1;
+	parse_line("7 storage open"); assert(!pspurp_remote_storage());   /* same line again: nothing */
+	parse_line("10 storage open"); assert(pspurp_remote_storage()); assert(!pspurp_remote_storage());
+	parse_line("11 launch abc"); { char id[48]; assert(pspurp_remote_launch(id, sizeof id) && id[0] == 'a'); }
+	/* a storage request the launcher did not take within 20 s is dropped */
+	parse_line("12 storage open"); step(20001); assert(!pspurp_remote_storage());
+	parse_line("13 storage open"); step(19000); assert(pspurp_remote_storage());
 	printf("test_remote: ok\n");
 	return 0;
 }

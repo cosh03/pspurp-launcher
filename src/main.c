@@ -2341,7 +2341,8 @@ static void start_installer(const StagedItem *it) {
  * Circle (twice while the PC still has it). Then the library is read again and the home screen shows it. */
 static unsigned usb_t0, usb_poll_t, usb_warn_t, power_tick_t;
 static int power_locked;
-static int usb_host_seen, usb_lost, usb_last_st = -1;
+static int usb_host_seen, usb_lost, usb_lost_kind, usb_last_st = -1;
+#define USB_HOST_LOST_POLLS 30   /* 100 ms polls: 3 s without the host (cable in) = the PC ejected */
 static char usb_why[64];
 static int usb_remote;   /* this export was asked for by the PC (developer mode, "storage open" over host0:) */
 
@@ -2554,7 +2555,7 @@ static void usb_enter(const char *why) {
 	}
 	usb_mode = 1;
 	usb_t0 = usb_poll_t = now_ms;
-	usb_host_seen = usb_lost = 0;
+	usb_host_seen = usb_lost = usb_lost_kind = 0;
 	usb_warn_t = 0;
 	usb_last_st = -1;
 	usb_why[0] = 0;
@@ -2679,10 +2680,14 @@ static int usb_frame(unsigned pressed) {
 	usb_last_st = s;
 	if ((s & USB_ST_HOST) && !usb_host_seen) sfx_play(SFX_CONNECT);
 	if (s & USB_ST_HOST) usb_host_seen = 1;
-	/* two polls in a row, so a bus reset while the PC mounts does not end it */
+	/* cable out: three polls in a row (~0.3 s). Host gone with the cable in: 3 s, so a bus reset by the PC
+	 * (xhci "reset high-speed USB device" after a slow write) does not end the session under a PC that still
+	 * writes: leaving then lost ~7 MB of unflushed FAT/directory writes (Street 2026-12-10 23:54). A real
+	 * eject keeps the host gone, so it only ends 3 s later. */
 	int gone = !(s & USB_ST_CABLE) ? 1 : (usb_host_seen && !(s & USB_ST_HOST)) ? 2 : 0;
-	usb_lost = gone ? usb_lost + 1 : 0;
-	if (usb_lost >= 3) { usb_leave(gone == 1 ? "cable unplugged" : "PC ejected"); return 1; }
+	usb_lost = gone == usb_lost_kind ? usb_lost + 1 : gone ? 1 : 0;
+	usb_lost_kind = gone;
+	if (usb_lost >= (gone == 1 ? 3 : USB_HOST_LOST_POLLS)) { usb_leave(gone == 1 ? "cable unplugged" : "PC ejected"); return 1; }
 	return 0;
 }
 
