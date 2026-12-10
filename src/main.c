@@ -682,6 +682,26 @@ static void fb_used(void) {
 static void fb_rearm(void) {
 	if (!link_fb_armed) { link_fb_armed = 1; sceIoRemove(FB_MARK); }
 }
+/* "the cable is out" for the fallback only after 3 s in a row: right after a LoadExec the bus driver reads
+ * "no cable" (state 111) for a moment, which re-armed the fallback at every restart: a launcher restarted after
+ * a storage session switched to storage again by itself (Street 2026-12-10 23:51:34). Returns 1 once out. */
+#define FB_CABLE_OUT_MS 3000
+static unsigned fb_out_since;
+static int fb_cable(int cable) {
+	if (cable) { fb_out_since = 0; return 0; }
+	if (!fb_out_since) fb_out_since = now_ms | 1;
+	if ((int)(now_ms - fb_out_since) < FB_CABLE_OUT_MS) return 0;
+	fb_rearm();
+	return 1;
+}
+/* a PC answered on the link during this plug-in: no storage fallback until the cable is out, also in a launcher
+ * started later (a relay restarting / slow to reattach is not "no PC", and the PC may be mid-sync) */
+static void fb_pc_seen(void) {
+	if (!link_fb_armed) return;
+	link_fb_armed = 0;
+	FILE *f = fopen(FB_MARK, "w");
+	if (f) { fputs("a PC answered on the link during this plug-in: no USB storage fallback (removed when the cable is out)\n", f); fclose(f); }
+}
 static int jr_append(const char *type, const char *fields);
 static void jr_state(int force);
 static void run_begin(const Game *g);
@@ -3257,7 +3277,8 @@ static void link_watch(int held) {
 	t = now_ms;
 	if (!usb_watching() && !usb_prepared()) return;
 	link_cable = (usb_state() & USB_ST_CABLE) != 0;
-	if (!link_cable) { fb_rearm(); return; }
+	fb_cable(link_cable);
+	if (!link_cable) return;
 	if (!link_failed) { if (dev_on) dev_start(0); else link_start("cable in"); }
 	if (link_failed && link_fb_armed && !panel) {
 		fb_used();
@@ -3311,8 +3332,9 @@ static void link_nohost_watch(int held) {
 	t = now_ms;
 	int cable = (sceUsbGetState() & USB_ST_CABLE) != 0;
 	link_cable = cable;
-	if (!cable) { fb_rearm(); up_t = 0; answered = 0; link_nohost = 0; return; }
-	if (link_connected()) { answered = 1; link_nohost = 0; return; }
+	if (!cable) { if (fb_cable(0)) answered = 0; up_t = 0; link_nohost = 0; return; }
+	fb_cable(1);
+	if (link_connected()) { answered = 1; link_nohost = 0; fb_pc_seen(); return; }
 	if (!up_t) up_t = now_ms | 1;
 	/* signed: up_t = now_ms | 1 can be 1 ms ahead of now_ms (the unsigned difference wrapped and fired at once) */
 	if (!answered && link_fb_armed && (int)(now_ms - up_t) >= 10000 && !panel) {
