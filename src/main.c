@@ -341,12 +341,19 @@ static const char *card_mb_text(char *b, int n, double mb) {
 static void pw_cb_release(void);
 static int exit_callback(int a, int b, void *c) {
 	exit_requested = 1;
-	logf_("exit: callback (wifi link %s)", wifilink_loaded() ? "running" : "off");   /* evidence: HW quits left no exit line */
-	log_flush();
+	/* evidence, written at once (forced, like the power callback's lines): HW quits via the system HOME dialog with
+	 * the WiFi link on left no exit line at all (2026-12-10 21:55: black screen, then powered off) */
+	logf_("exit: callback (wifi link %s)", wifilink_loaded() ? "running" : "off");
+	log_flush_force(150, 1);
+	/* pspurp_wnet must be stopped before the exit: a WiFi link left running at the exit powered the Slim off
+	 * (2026-12-10 18:15 and 21:55). First thing, not after the main loop's turn: the system may not wait for it.
+	 * wifilink_stop is single-flight (the main loop's call waits for this one). */
+	if (wifilink_loaded()) {
+		wifilink_stop();
+		logf_("exit: callback stopped the wifi link%s", wifilink_loaded() ? " (still busy)" : "");
+		log_flush_force(150, 1);
+	}
 	for (int i = 0; i < 30; i++) sceKernelDelayThread(100000); /* the main loop exits first normally */
-	/* pspurp_wnet must be stopped before the exit: a WiFi link left running at sceKernelExitGame powered the Slim
-	 * off (2026-12-10 18:15, quit to XMB with the WiFi link on); waits for the main loop's stop when it runs one */
-	if (wifilink_loaded()) { wifilink_stop(); logf_("exit: callback stopped the wifi link%s", wifilink_loaded() ? " (still busy)" : ""); log_flush(); }
 	pw_cb_release();
 	cardio_lock(5000);   /* never quit in the middle of a card write; kept: nothing else starts one now */
 	sceKernelExitGame();
@@ -4100,11 +4107,11 @@ int main(int argc, char *argv[]) {
 		if (lib.count) state_store();
 		jr_state(1);
 		logf_("exit (HOME)");
-		log_flush();
+		log_flush_force(150, 1);
 	}
 	if (wifilink_loaded()) {   /* see exit_callback */
 		wifilink_stop();
-		if (!was_usb) { logf_("wifi: link stopped (exit)%s", wifilink_loaded() ? ", still busy" : ""); log_flush(); }
+		if (!was_usb) { logf_("wifi: link stopped (exit)%s", wifilink_loaded() ? ", still busy" : ""); log_flush_force(150, 1); }
 	}
 	covers_shutdown();
 	gfx_term();
