@@ -44,10 +44,13 @@ int wifilink_start(void) {
 	return 0;
 }
 
+/* pspurp_wnet's module_stop waits for its net teardown (<= 15 s) and answers 1 when it could not finish: then it
+ * stays loaded (unloading running code froze the Slim, 2026-12-10) and the next stop tries again. */
 void wifilink_stop(void) {
 	if (mod < 0) return;
 	int st = 0;
-	sceKernelStopModule(mod, 0, NULL, &st, NULL);
+	int r = sceKernelStopModule(mod, 0, NULL, &st, NULL);
+	if (r < 0 || st != 0) { snprintf(last_err, sizeof last_err, "wnet stop %08X/%d, kept loaded", (unsigned)r, st); return; }
 	sceKernelUnloadModule(mod);
 	mod = -1;
 }
