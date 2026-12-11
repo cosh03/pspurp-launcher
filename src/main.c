@@ -3893,6 +3893,9 @@ int main(int argc, char *argv[]) {
 		if (!strncmp(argv[1], "pspurp-return=", 14)) ret_tag = argv[1] + 14;
 	}
 	logf_("boot %s argv0=%s argc=%d%s%s", PSPURP_VERSION, own_eboot, argc, ret_tag ? " return=" : "", ret_tag ? ret_tag : "");
+	/* the menu plugin's crash return adds "pspurp-crash=<cause, thread, handler; epc/ra module+offset, badvaddr, sp>":
+	 * the crashed game often held too much memory for the menu to write its own crash.log */
+	if (argc > 2 && argv[2] && !strncmp(argv[2], "pspurp-crash=", 13)) logf_("crash: %.240s", argv[2] + 13);
 	home_note();
 	/* the brand splash on a cold start and on the restart after an update, not on a return from a game */
 	int cold_boot = !ret_tag || !strcmp(ret_tag, "update");
