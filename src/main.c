@@ -3921,8 +3921,13 @@ int main(int argc, char *argv[]) {
 	if (!path_exists(rootp("ms0:/PSP/PSPURP/players.txt"))) players_txt_write();
 	if (sfx_init() == 0) sfx_enable(st.sounds); else logf_("sfx: no audio channel");
 	saves_start();
-	if (path_exists(USB_SESSION) || path_exists(USB_PENDING)) {   /* a session that ended without the launcher (HOME, power) */
-		logf_("usb: leftover session marker / pending files at start");
+	/* every USB session is finished here: usb_leave restarts before any Memory Stick write (fresh FAT mount) and
+	 * leaves usb_session.txt / pending/ for this boot (return=usb); without return=usb the session ended without
+	 * the launcher (HOME exit, power off while connected) */
+	if (path_exists(USB_SESSION) || path_exists(USB_PENDING)) {
+		int after_leave = ret_tag && !strcmp(ret_tag, "usb");
+		logf_("usb: %s", after_leave ? "finishing the session after its restart (marker / pending files)"
+		                             : "leftover session marker / pending files at start (ended without the launcher)");
 		if (usb_apply_pending()) {
 			char err[200];
 			usb_stop_for_restart();
