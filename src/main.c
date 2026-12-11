@@ -458,6 +458,7 @@ static void pw_cb_release(void) {
 static int launch_exec(const char *dir, const char *eboot, const char *const *argv, int argc, char *err, int errlen) {
 	pw_cb_release();
 	wifilink_stop();   /* a clean goodbye to the PC (LoadExec would cut it; the link's watchdog then detaches) */
+	if (wifilink_loaded()) { logf_("wifi: %s; LoadExec anyway", wifilink_error()); log_flush_force(150, 1); }
 	int r = launch_eboot(dir, eboot, argv, argc, err, errlen);
 	pw_cb_register();   /* still here: the launch failed */
 	return r;
@@ -3264,7 +3265,12 @@ static void link_watch(int held) {
 static void wifi_watch(int held) {
 	static unsigned t;
 	static int failed, gen;
-	if (wifilink_poll()) return;   /* Settings Off: pspurp_wnet still shutting its network down */
+	static int stuck_logged;
+	if (wifilink_poll()) {   /* Settings Off: pspurp_wnet still shutting its network down (bounded: the UI never waits) */
+		if (wifilink_stuck() && !stuck_logged) { stuck_logged = 1; logf_("wifi: %s", wifilink_error()); }
+		return;
+	}
+	stuck_logged = 0;
 	if (gen != wifilink_gen()) { gen = wifilink_gen(); failed = 0; }
 	if (!st.link_auto || starting || !wifilink_wanted()) return;
 	if (now_ms - t < 1000) return;
@@ -3282,7 +3288,8 @@ static void wifi_watch(int held) {
 	if ((int)(now_ms - t0) < 3000) return;
 	int cable = (sceUsbGetState() & USB_ST_CABLE) != 0;
 	if (cable || usb_mode) {
-		if (wifilink_loaded()) { wifilink_stop(); logf_("wifi: link stopped (%s)", cable ? "cable in" : "usb mode"); }
+		/* async: wifilink_poll above watches it; a stuck pspurp_wnet must not cost a 10 s wait per tick */
+		if (wifilink_loaded()) { wifilink_stop_async(); logf_("wifi: link stopping (%s)", cable ? "cable in" : "usb mode"); }
 		failed = 0;
 		return;
 	}
