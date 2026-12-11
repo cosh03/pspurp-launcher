@@ -11,4 +11,6 @@ const char *wifilink_error(void);
 int wifilink_set(int on);       /* Settings: link.ini wifi= rewrite, at once (Off stops wnet) */
 int wifilink_gone(void);        /* 1 once: pspurp_wnet was stopped from outside (menu plugin, system HOME dialog) */
 int wifilink_gen(void);         /* bumped by wifilink_set: wifi_watch retries after a failure */
+int wifilink_phase(void);       /* pspurp_wnet's phase: 0 unknown/old wnet, 1 loading net modules, 2 running, 3 stopping */
+int wifilink_stuck(void);       /* 1: a stop has run > 10 s and is still not done (wifilink_error says why) */
 #endif
