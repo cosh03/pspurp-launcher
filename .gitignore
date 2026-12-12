@@ -13,3 +13,4 @@ tests/test_journal
 tests/test_home
 tools/kernel_functions/*.prx
 tests/test_remote
+tests/test_pending

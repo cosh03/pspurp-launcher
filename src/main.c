@@ -2391,29 +2391,8 @@ static int usb_session_write(void) {
 	return ok ? 0 : -1;
 }
 
-/* rename, else copy to <dst>.new and rename that into place: a copy cut off (card full, power) never leaves a
- * half-written dst, only a .new that the next boot removes */
-static int move_file(const char *src, const char *dst) {
-	if (sceIoRename(src, dst) >= 0) return 0;
-	char tmp[360];
-	snprintf(tmp, sizeof tmp, "%s.new", dst);
-	SceUID in = sceIoOpen(src, PSP_O_RDONLY, 0);
-	if (in < 0) return in;
-	SceUID out = sceIoOpen(tmp, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC, 0777);
-	if (out < 0) { sceIoClose(in); return out; }
-	static char buf[32768];
-	int n, r = 0;
-	while ((n = sceIoRead(in, buf, sizeof buf)) > 0)
-		if (sceIoWrite(out, buf, n) != n) { r = -1; break; }
-	sceIoClose(in);
-	if (sceIoClose(out) < 0) r = -1;
-	if (n < 0) r = n;
-	if (r < 0) { sceIoRemove(tmp); return r; }
-	sceIoRemove(dst);
-	if ((r = sceIoRename(tmp, dst)) < 0) { sceIoRemove(tmp); return r; }
-	sceIoRemove(src);
-	return 0;
-}
+#define PENDING_LOG logf_
+#include "pspurp_pending.h"   /* move_file, pending_put, pending_old_recover */
 
 /* 1 when both files exist with the same size and bytes */
 static int same_file(const char *a, const char *b) {
@@ -2478,9 +2457,11 @@ static int self_changed(char *why, int n) {
 }
 
 /* returns 1 when PSPURP's own files came in (new EBOOT or other launcher files, not just the manifest);
- * why (may be NULL) gets their names */
+ * why (may be NULL) gets their names. Each file goes in via pending_put (old one aside until the new one is in);
+ * a cut-off apply is put right by pending_old_recover (here and at boot) */
 static int usb_apply_pending_why(char *why, int wn) {
 	int new_eboot = 0;
+	pending_old_recover(own_dir);
 	SceUID d = sceIoDopen(USB_PENDING);
 	if (d >= 0) {
 		SceIoDirent e;
@@ -2493,7 +2474,7 @@ static int usb_apply_pending_why(char *why, int wn) {
 		}
 		sceIoDclose(d);
 		for (int i = 0; i < n; i++) {
-			char src[200], dst[340], old[350];
+			char src[200], dst[340];
 			snprintf(src, sizeof src, "%s/%s", USB_PENDING, names[i]);
 			snprintf(dst, sizeof dst, "%s/%s", own_dir, names[i]);
 			int eb = !strcasecmp(names[i], "EBOOT.PBP");
@@ -2502,15 +2483,10 @@ static int usb_apply_pending_why(char *why, int wn) {
 				logf_("usb: pending %s is the running launcher, dropped", names[i]);
 				continue;
 			}
-			if (eb) {   /* the running one is kept as EBOOT.PBP.old (renamed, its clusters untouched) */
-				snprintf(old, sizeof old, "%s.old", dst);
-				sceIoRemove(old);
-				sceIoRename(dst, old);
-			} else sceIoRemove(dst);
-			int r = move_file(src, dst);
-			logf_("usb: pending %s -> %s: %d", names[i], dst, r);
-			if (r < 0 && eb) { sceIoRename(old, dst); logf_("usb: pending EBOOT not moved: the running one put back"); continue; }
-			if (r >= 0 && strcasecmp(names[i], "pspurp.json")) {
+			/* the running EBOOT stays as EBOOT.PBP.old; other files' .upd-old goes once the new one is in */
+			int r = pending_put(src, dst, eb);
+			if (r < 0) continue;
+			if (strcasecmp(names[i], "pspurp.json")) {
 				new_eboot = 1;
 				int l = why ? (int)strlen(why) : 0;
 				if (why) snprintf(why + l, wn - l, "%s%s", l ? ", " : "", names[i]);
@@ -3215,6 +3191,7 @@ static void clean_new_files(const char *dir) {
 	}
 }
 static void journal_boot(const char *ret_tag) {
+	pending_old_recover(own_dir);
 	clean_new_files(own_dir);
 	clean_new_files(rootp("ms0:/PSP/PSPURP"));
 	clean_new_files(CTL_DIR);

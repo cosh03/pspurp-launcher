@@ -12,6 +12,8 @@ gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal
 ./tests/test_journal
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/journal_stub -o tests/test_home tests/test_home.c
 ./tests/test_home
+gcc -std=gnu99 -Wall -Wno-unused -Wno-format-truncation -g -fsanitize=address,undefined -o tests/test_pending tests/test_pending.c
+./tests/test_pending | grep -v '^  log:'
 make -s -C tests/controls
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/remote_stub -o tests/test_remote tests/test_remote.c
 ./tests/test_remote
