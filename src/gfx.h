@@ -46,6 +46,9 @@ int text_ascent(int face);
 float gfx_text(int face, float x, float y_baseline, const char *utf8, uint32_t c, int align);
 /* fits text into max_w (adds an ellipsis); writes into out */
 const char *text_fit(int face, const char *utf8, float max_w, char *out, int outlen);
+/* word wrap: bytes of utf8 that fit max_w on one line, broken after the last space that fits (no space: at the
+ * last whole character that fits); the whole length when it all fits */
+int text_break(int face, const char *utf8, float max_w);
 
 void gfx_scissor(int x, int y, int w, int h);
 void gfx_scissor_off(void);

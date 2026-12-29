@@ -116,7 +116,11 @@ int main(void) {
 	to_row(CE_ROW_SAVE);
 	int len = e.presets_len;
 	ce_key(&e, CROSS);
-	CHECK(e.presets_len == len && strstr(e.msg, "too big"));
+	CHECK(e.presets_len == len && e.msg_err && !strcmp(e.msg, "No room for more presets"));
+	ce_key(&e, UP);   /* the next key clears the refusal */
+	CHECK(!e.msg_err && !e.msg[0]);
+	CHECK(!strcmp(ce_stick_label("dpad"), "D-pad") && !strcmp(ce_stick_label("ANALOG"), "Analog")
+	      && !strcmp(ce_stick_label(""), "Default") && !strcmp(ce_stick_label("odd"), "odd"));
 
 	/* PICO-8 without an actions file: the actions come from the presets */
 	CHECK(pspurp_controls_load(&c, "/nonexistent-game", "pico8") == 0);
@@ -236,6 +240,40 @@ int main(void) {
 	ce_set_seen(&e, "b\nc\n");
 	ce_init(&e, &c);
 	CHECK(e.n_game == 3 && e.game[1].src == (CE_SRC_DETECTED | CE_SRC_SEEN) && e.game[2].src == CE_SRC_SEEN);
+
+	/* Godot, preset godot-default (no inputs): the rows are mapped by the game's own map (controls-base.cfg, the
+	 * converter's psp_map), not "not mapped" (Slim 12-17: Sokoban showed "3 not mapped" for D-pad, reset, back) */
+	CHECK(pspurp_controls_load(&c, "/nonexistent-game", "godot") == 0 && !c.act[PCTL_UP][0]);
+	strcpy(c.act[PCTL_TRIANGLE], "act:back");      /* the player's own change on top of the game's map */
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "godot");
+	ce_set_game(&e, "act:up act:down act:left act:right\td\tup / down / left\t\nact:reset\td\treset\t\n"
+	            "act:back\td\tback\t\nact:jump\td\tjump\t\n");
+	CHECK(ce_set_base(&e, "# the game's own map\nversion = 1\nengine = godot\nUP = act:up\nDOWN = act:down\n"
+	                      "LEFT = act:left\nRIGHT = act:right\nSQUARE = act:reset\nCIRCLE = act:back act:reset\n") == 1);
+	ce_init(&e, &c);
+	CHECK(ce_value_is_base(&e, PCTL_UP) && !strcmp(ce_value(&e, PCTL_UP), "act:up") && !ce_value_is_base(&e, PCTL_TRIANGLE)
+	      && !strcmp(ce_value(&e, PCTL_TRIANGLE), "act:back") && !ce_value(&e, PCTL_CROSS)[0]);
+	CHECK(ce_game_row(&e, 0, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && st == CE_GAME_OK && !strcmp(bt, "D-pad"));
+	CHECK(ce_game_row(&e, 1, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && st == CE_GAME_OK
+	      && !strcmp(bt, "Circle Square"));
+	CHECK(ce_game_row(&e, 2, nm, sizeof nm, vb, sizeof vb, bt, sizeof bt, &src, &st) && st == CE_GAME_OK);
+	CHECK(ce_game_unmapped(&e) == 1);              /* only jump: nothing sends it */
+	ce_key(&e, 0x1);                                /* game view: reset -> No button takes it off the game's map */
+	ce_key(&e, DOWN);
+	ce_key(&e, CROSS);
+	for (int i = 0; i < 20; i++) ce_key(&e, DOWN);
+	ce_key(&e, CROSS);
+	CHECK(!strcmp(c.act[PCTL_SQUARE], "none") && !strcmp(c.act[PCTL_CIRCLE], "act:back") && !c.act[PCTL_UP][0]);
+	CHECK(ce_game_unmapped(&e) == 2);
+	/* no controls-base.cfg (a game the app did not install): as before */
+	memset(&e, 0, sizeof e);
+	strcpy(e.engine, "godot");
+	CHECK(ce_set_base(&e, "version = 1\nengine = godot\n") == 0);
+	ce_set_game(&e, "act:reset\td\treset\t\n");
+	pspurp_controls_load(&c, "/nonexistent-game", "godot");
+	ce_init(&e, &c);
+	CHECK(ce_game_unmapped(&e) == 1 && !ce_value_is_base(&e, PCTL_SQUARE));
 
 	printf(fails ? "ctl_edit tests: %d FAILED\n" : "ctl_edit tests: all passed\n", fails);
 	return fails != 0;

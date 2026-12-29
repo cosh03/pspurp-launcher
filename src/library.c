@@ -5,13 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static const struct { const char *name; int sys; } SYSTEMS[] = {
 	{"rpgmaker", SYS_RPGMAKER}, {"gba", SYS_GBA}, {"gb", SYS_GBGBC}, {"gbc", SYS_GBGBC},
 	{"nes", SYS_NES}, {"pico8", SYS_PICO8}, {"bitsy", SYS_BITSY}, {"love", SYS_LOVE}, {"tic80", SYS_TIC80},
-	{"ags", SYS_AGS}, {"renpy", SYS_RENPY},
+	{"ags", SYS_AGS}, {"renpy", SYS_RENPY}, {"godot", SYS_GODOT}, {"gamemaker", SYS_GAMEMAKER},
 };
-static const char *LABELS[SYS_COUNT] = {"RPG Maker", "GBA", "GB / GBC", "NES", "PICO-8", "Bitsy", "L\xC3\x96VE", "TIC-80", "AGS", "Ren'Py", "Other"};
+static const char *LABELS[SYS_COUNT] = {"RPG Maker", "GBA", "GB / GBC", "NES", "PICO-8", "Bitsy", "L\xC3\x96VE", "TIC-80", "AGS", "Ren'Py", "Godot", "GameMaker", "Other"};
 
 int system_of(const char *name) {
 	for (unsigned i = 0; i < sizeof SYSTEMS / sizeof SYSTEMS[0]; i++)
@@ -66,7 +67,9 @@ int library_parse(Library *lib, const char *s, int len) {
 		if (!G->id[0]) continue;
 		if ((k = json_get(s, t, n, i, "system")) >= 0) json_str(s, &t[k], G->system, sizeof G->system);
 		G->sys = system_of(G->system);
-		G->title = (k = json_get(s, t, n, i, "title")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : NULL;
+		/* display_title: the PC app's romanised title, written when the title has glyphs the font lacks (CJK ...) */
+		G->title = (k = json_get(s, t, n, i, "display_title")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : NULL;
+		if (!G->title || !G->title[0]) G->title = (k = json_get(s, t, n, i, "title")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : NULL;
 		if (!G->title || !G->title[0]) G->title = G->id;
 		G->cover = (k = json_get(s, t, n, i, "cover")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : empty;
 		G->saves_hint = (k = json_get(s, t, n, i, "saves_hint")) >= 0 ? arena_put(&ap, aend, s, &t[k]) : empty;
@@ -172,6 +175,19 @@ static const char *skip_article(const char *s) {
 	if (!strncasecmp(s, "the ", 4)) return s + 4;
 	if (!strncasecmp(s, "a ", 2)) return s + 2;
 	return s;
+}
+
+const char *info_without_system(const char *info, const char *name) {
+	size_t n = name ? strlen(name) : 0;
+	if (!info || !n || strncasecmp(info, name, n)) return info;
+	const char *r = info + n;
+	if (*r && *r != ' ') return info;   /* "PICO-8cart", "GBA" for "GB": not the name */
+	for (;;) {   /* spaces and middle dots ("·" U+00B7) between the name and the rest */
+		if (*r == ' ') r++;
+		else if ((unsigned char)r[0] == 0xC2 && (unsigned char)r[1] == 0xB7) r += 2;
+		else break;
+	}
+	return r;
 }
 
 int title_cmp(const char *a, const char *b) {
@@ -298,4 +314,23 @@ int state_save(const State *st, const Library *lib, const char *path) {
 	int bad = ferror(f);
 	if (fclose(f) != 0) bad = 1;
 	return bad ? -2 : 0;   /* a refused / failed write: the caller tries again */
+}
+
+void when_text_at(unsigned t, long long now, char *out, int len, const char *prefix) {
+	static const char *MON[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+	long days = (long)(now / 86400) - (long)(t / 86400);
+	/* written before the launcher read the RTC (src/rtc_time.c: time() gave only the seconds of the day, date
+	 * 1970-01-01), with the clock right now: the day is unknown */
+	if (t < 946684800u && now >= 946684800LL) snprintf(out, len, "%s earlier", prefix);
+	else if (days <= 0) snprintf(out, len, "%s today", prefix);
+	else if (days == 1) snprintf(out, len, "%s yesterday", prefix);
+	else if (days < 7) snprintf(out, len, "%s %ld days ago", prefix, days);
+	else if (days < 14) snprintf(out, len, "%s last week", prefix);
+	else {
+		/* gmtime() returns one static buffer: copy each result before the next call */
+		time_t tt = t, nt = (time_t)now;
+		struct tm tm = *gmtime(&tt), now_tm = *gmtime(&nt);
+		if (tm.tm_year == now_tm.tm_year) snprintf(out, len, "%s %d %s", prefix, tm.tm_mday, MON[tm.tm_mon]);
+		else snprintf(out, len, "%s %d %s %d", prefix, tm.tm_mday, MON[tm.tm_mon], tm.tm_year + 1900);
+	}
 }

@@ -13,7 +13,7 @@ typedef struct {
 	long free_before_mb, free_after_mb;   /* -1 = unknown */
 	char headline[200];                   /* "Synced · 3 updated · 1 added · ALIVE removed · ..." (UTF-8) */
 	int nlines;
-	struct { int kind; char text[96]; } line[SYNCSUM_LINES];
+	struct { int kind; char text[160]; } line[SYNCSUM_LINES];   /* problems wrap to 2 rows: up to ~110 chars show */
 } SyncSummary;
 
 /* parses the JSON text; 0 ok, <0 bad */

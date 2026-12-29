@@ -203,11 +203,15 @@ Game Boy Advance, Game Boy, Game Boy Color, NES, PICO-8, Bitsy, LÖVE (unknown: 
   Draw order: farthest first, selected last. At most 5 covers are ever on screen (|i − pos| < 2.2).
 - **Title** L centred on x=240, top y=170. **Info line** M, top y=202: `<System long name>` in the system
   colour, then `  ·  <item>` in secondary. item = "Played yesterday / 2 days ago / last week / 12 Nov" if
-  ever played, else `info` from index.json, else nothing. Append `  ·  Saved game` only if the whole line
+  ever played, else `info` from index.json (a leading system name dropped: older libraries wrote
+  "LÖVE 11 · 12 MB"; the PC app writes "12 MB", "2003 · 58 MB"), else nothing. The title is index.json's
+  `display_title` when present (the PC app's romanised form of a title with glyphs the font lacks: CJK), else
+  `title`. Append `  ·  Saved game` only if the whole line
   stays ≤ 448 px; otherwise drop it, then ellipsize. Never two rows.
 - **Footer** (y 244–260): hints in S muted with 16x16 button glyphs (pre-baked 64x16 sheet: cross,
   triangle, circle, square; START = a 38x12 rounded outline with 9 px text) at x=16: `✕ Start`,
-  `△ Details · Sort`, `START Settings`; gap 26 px between items. Right side empty on purpose.
+  `△ Details · Sort`, `START Settings`; gap 26 px between items. Right side empty on purpose. It fades out
+  while a panel opens (every panel has its own hints) and back in as it closes.
 - **Badges** (setting, default Off): on every unselected cover a pill 18 px tall at (x+6, y+56), system
   colour fill, S text in `#0B0D11`. The selected cover never gets one (the info line says it).
 - **Placeholder card** (no cover yet / missing / broken): fill = 0.65·`#1C2028` + 0.35·system colour,
@@ -225,7 +229,12 @@ game's system colour, shadow as above (8 px). Section labels S muted UPPERCASE, 
   Up/Down pick a sort, Cross applies (re-sorts, keeps the same game selected, closes), Circle/Triangle
   close without change. Sort "System" = filter order, then title. Default sort: Recently played, then
   never-played by title.
-- **Settings · About** (Start): same card. Rows full width (52..427), 24 px: `Show system badges  Off/On`, `Connect to PC`, `Connect when the cable is plugged in  Off/On` (section 6),
+- **Settings · About** (Start): same card. One list in 3 groups, each under an accent label + rule (16 px):
+  LOOK (badges, phoenix logo, sounds) · PC LINK (USB drive, cable link, WiFi link, clock) · ADVANCED (PICO-8
+  buttons, developer mode, detailed logs, Reload library, System); rows 18 px in a 142 px window (y 60..202)
+  that scrolls, eased 140 ms, to keep the selected row (and its group label for a group's first row) in view;
+  2 px scrollbar at x 432; the help line of the selected row at y 210. Older layout notes:
+  Rows full width (52..427), 24 px: `Show system badges  Off/On`, `Connect to PC`, `Connect when the cable is plugged in  Off/On` (section 6),
   (Left/Right/Cross toggles, saved in state.txt), `Reload library` (re-reads index.json, drops cover
   cache), `System` (opens the System panel). "ABOUT" label at y=188; S baselines 205+15k: `PSPURP Launcher
   <version>  ·  PSP Ultimate Revival Project`, `Memory Stick  ·  1.9 GB free of 7.4 GB`,
@@ -236,10 +245,12 @@ game's system colour, shadow as above (8 px). Section labels S muted UPPERCASE, 
   (keep `ms0:/PSP/…/last/two`), `○ Back` at (352,170). Check `launch.eboot` and the first arg exist
   *before* the Starting state, so this is the only failure a user sees.
 
-### Full-screen states (no row, no footer, wordmark stays)
+### Full-screen states (no row, wordmark stays)
 - **Empty library**: L `No games yet` centred top y=108, M secondary `Add games with PSPURP on your
-  computer` top y=140. Missing/unparseable index.json: `Library not found` / `Sync this Memory Stick
-  with PSPURP on your computer`. L/R/Triangle do nothing; Start still opens Settings (Reload library).
+  PC` top y=140. Missing index.json: `Library not found` / `Sync this Memory Stick with PSPURP on your
+  PC`; unparseable: `Library can't be read` / `Sync again with PSPURP on your PC`; out of memory:
+  `Library too big to load` / `Remove some games with PSPURP on your PC`. L/R/Triangle do nothing; Start
+  still opens Settings (USB drive, WiFi link, Reload library): the footer shows only `START Settings`.
 - **Starting**: on Cross the selected cover scales 1.10 → 1.18 (ease-out, 200 ms), every other element
   fades to 40 % (scrim `#0B0D11` 59 % with a hole for the cover), under the cover L `Starting <title>…`
   at y=174 and M system name in system colour at y=204. At t=260 ms write state.txt, draw the final
@@ -332,8 +343,9 @@ then `sceUsbStart(USBBusDriver)`, `sceUsbStart(USBStor_Driver)`, `sceUsbstorBoot
 `sceUsbActivate(0x1C8)`. `ms0:` is unassigned while the PC owns the stick and assigned again afterwards
 (fresh FAT mount, so the PSP sees what the PC wrote).
 
-- Full screen "Connected to PC": "Waiting for the PC…" until the host enumerates it, then "Your PC can sync
-  now." Nothing touches ms0: meanwhile: covers stopped, state saved before, launcher.log lines kept in memory
+- Full screen USB drive: title "Waiting for the PC" (status "USB drive mode is on…") until the host enumerates
+  it, then title "Connected to PC", status "Your PC can sync now" (a PC-started session: "Don't unplug the
+  cable"). Nothing touches ms0: meanwhile: covers stopped, state saved before, launcher.log lines kept in memory
   and written afterwards.
 - It ends when the PC lets go (the host connection bit drops after having been up: Eject / `udisksctl
   power-off`), when the cable is pulled, or on Circle (twice within 4 s while the PC still has the stick).

@@ -23,6 +23,7 @@ void usb_disconnect_restore(void);
 static int hostfs_running(void);
 
 static int bus_watch, bus_down;   /* auto connect's cable watch (below) */
+static volatile int dev_down;     /* usb_dev_sleep stopped the link for a sleep */
 static int prepared, mods_loaded, stor_started, active, swapped, ms_unassigned, ms_lost;
 static SceUID evf = -1;
 static char err[96], trace[160];
@@ -200,6 +201,7 @@ int usb_watch_sleep(void) {
 int usb_watch_wake(void) {
 	if (!bus_down) return 0;
 	bus_down = 0;
+	dev_down = 0;   /* only the watch was up: no link was stopped, and none is waiting to come back */
 	return sceUsbStart(PSP_USBBUS_DRIVERNAME, 0, 0);
 }
 int usb_mods_loaded(void) { return mods_loaded; }
@@ -217,7 +219,7 @@ int usb_state_raw(void) { return sceUsbGetState(); }
  * bus are stopped: usbhostfs deletes its semaphores / event flags, so threads waiting in host0: calls fail
  * instead of hanging. After the wake they are started again. The menu plugin (loaded in the launcher too)
  * may do the same: both steps check the state first and a second stop / start only returns an error code. */
-static volatile int dev_down, dev_codes[3];
+static volatile int dev_codes[3];
 int usb_dev_sleep(void) {
 	if (dev_down || stor_started || active) return 0;   /* USB storage owns the bus (power locked anyway) */
 	dev_codes[0] = (sceUsbGetState() & USB_ST_ACTIVATED) ? sceUsbDeactivate(PID_HOSTFS) : 0;
@@ -228,6 +230,16 @@ int usb_dev_sleep(void) {
 	return 1;
 }
 int usb_dev_down(void) { return dev_down; }
+int usb_replug_off(void) {
+	if (dev_down || stor_started || active || !(sceUsbGetState() & USB_ST_ACTIVATED)) return -1;
+	return sceUsbDeactivate(PID_HOSTFS);
+}
+int usb_replug_on(void) {
+	if (dev_down || stor_started || active) return -1;
+	if (sceUsbGetState() & USB_ST_ACTIVATED) return 1;
+	int r = sceUsbActivate(PID_HOSTFS);
+	return r < 0 ? r : 0;
+}
 void usb_dev_wake(char *out, int len) {
 	int n = dev_down ? snprintf(out, len, "stopped %X %X %X / ", (unsigned)dev_codes[0], (unsigned)dev_codes[1], (unsigned)dev_codes[2])
 	                 : snprintf(out, len, "not stopped by the launcher / ");

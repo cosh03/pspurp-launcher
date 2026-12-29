@@ -4,7 +4,7 @@
 
 #define MAX_ARGS 6
 
-enum { SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_BITSY, SYS_LOVE, SYS_TIC80, SYS_AGS, SYS_RENPY, SYS_OTHER, SYS_COUNT };
+enum { SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_BITSY, SYS_LOVE, SYS_TIC80, SYS_AGS, SYS_RENPY, SYS_GODOT, SYS_GAMEMAKER, SYS_OTHER, SYS_COUNT };
 
 typedef struct {
 	char id[40];
@@ -66,5 +66,11 @@ int state_save(const State *st, const Library *lib, const char *path);
 
 /* Case-insensitive, article-aware title compare ("The Mountain" sorts under M). */
 int title_cmp(const char *a, const char *b);
+/* info minus a leading system name (the home screen draws the system's name right before the info: older
+ * libraries wrote "LÖVE 11 · 12 MB"): "11 · 12 MB"; only a whole-word match, else info itself */
+const char *info_without_system(const char *info, const char *name);
+
+/* "<prefix> today / yesterday / N days ago / last week / 3 Mar / 3 Mar 2025" for unix time t seen at now (UTC days) */
+void when_text_at(unsigned t, long long now, char *out, int len, const char *prefix);
 
 #endif

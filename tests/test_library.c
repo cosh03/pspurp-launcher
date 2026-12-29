@@ -56,6 +56,26 @@ int main(void) {
 		library_rebase(&e, "tests/index.json");   /* no device: nothing */
 	}
 
+	/* info lines of older libraries repeat the system name the home screen draws before them */
+	assert(!strcmp(info_without_system("L\xC3\x96VE 11 \xC2\xB7 12 MB", "L\xC3\x96VE"), "11 \xC2\xB7 12 MB"));
+	assert(!strcmp(info_without_system("RPG Maker 2003 \xC2\xB7 58 MB", "RPG Maker"), "2003 \xC2\xB7 58 MB"));
+	assert(!strcmp(info_without_system("PICO-8 cart", "PICO-8"), "cart"));
+	assert(!strcmp(info_without_system("Godot Engine", "Godot Engine"), ""));
+	assert(!strcmp(info_without_system("GBA ROM", "GB"), "GBA ROM"));
+	assert(!strcmp(info_without_system("58 MB", "AGS"), "58 MB") && !strcmp(info_without_system("", "AGS"), ""));
+	assert(!strcmp(info_without_system("x", NULL), "x"));
+
+	/* display_title (the PC app's romanised CJK title) wins over title; an empty one falls back */
+	{
+		static const char *D = "{\"games\":[{\"id\":\"jp\",\"title\":\"\\u3086\\u3081\",\"display_title\":\"Yume\",\"system\":\"rpgmaker\"},"
+		                       "{\"id\":\"e\",\"title\":\"Plain\",\"display_title\":\"\",\"system\":\"ags\"},"
+		                       "{\"id\":\"n\",\"display_title\":\"\",\"system\":\"ags\"}]}";
+		Library d;
+		assert(library_parse(&d, D, (int)strlen(D)) == LIB_OK && d.count == 3);
+		assert(!strcmp(d.games[0].title, "Yume") && !strcmp(d.games[1].title, "Plain") && !strcmp(d.games[2].title, "n"));
+		library_free(&d);
+	}
+
 	int idx[16], n;
 	n = library_view(&lib, -1, SORT_TITLE, idx);
 	assert(n == 5);
@@ -110,6 +130,9 @@ int main(void) {
 	/* AGS games: own system and filter label */
 	assert(system_of("ags") == SYS_AGS && !strcmp(system_label(SYS_AGS), "AGS"));
 	assert(system_of("renpy") == SYS_RENPY && !strcmp(system_label(SYS_RENPY), "Ren'Py"));
+	assert(system_of("godot") == SYS_GODOT && !strcmp(system_label(SYS_GODOT), "Godot"));
+	assert(system_of("gamemaker") == SYS_GAMEMAKER && !strcmp(system_label(SYS_GAMEMAKER), "GameMaker"));
+	assert(!strcmp(system_label(SYS_OTHER), "Other") && system_of("godot4") == SYS_OTHER);
 	{
 		const char *ja = "{\"games\":[{\"id\":\"jammer\",\"title\":\"Jammer\",\"system\":\"ags\",\"launch\":{\"eboot\":\"ms0:/PSP/GAME/PSPURP/players/ags/EBOOT.PBP\",\"args\":[\"ms0:/PSP/GAME/PSPURP/games/jammer\"]}}]}";
 		Library a;
@@ -152,11 +175,26 @@ int main(void) {
 		assert(!strcmp(sm.stamp, "1764600000123-ab12") && sm.added == 1 && sm.updated == 3 && sm.removed == 1);
 		assert(sm.saves_backed_up == 2 && sm.free_after_mb == 410 && sm.nlines == 6);
 		assert(strstr(sm.headline, "3 updated") && strstr(sm.headline, "Dank Tomb added") && strstr(sm.headline, "ALIVE removed"));
-		assert(strstr(sm.headline, "saves backed up") && strstr(sm.headline, "0.4 GB free"));
+		assert(strstr(sm.headline, "saves backed up") && strstr(sm.headline, "410 MB free"));
+		const char *gb = "{\"stamp\":\"y\",\"free_after_mb\":3584}";
+		assert(syncsum_parse(gb, (int)strlen(gb), &sm) == 0 && strstr(sm.headline, "3.5 GB free"));
 		const char *bad = "{\"added\":[]}";
 		assert(syncsum_parse(bad, (int)strlen(bad), &sm) < 0);
 		const char *nul = "{\"stamp\":\"x\",\"free_after_mb\":null}";
 		assert(syncsum_parse(nul, (int)strlen(nul), &sm) == 0 && sm.free_after_mb == -1 && !strcmp(sm.headline, "Synced"));
+	}
+	/* when_text_at: older than two weeks names the day it was played, not today (gmtime's static buffer) */
+	{
+		char b[64];
+		const long long now = 1765584000LL;   /* 2025-12-13 00:00 UTC */
+		when_text_at((unsigned)(now - 3600), now, b, sizeof b, "Played"); assert(!strcmp(b, "Played yesterday"));
+		when_text_at((unsigned)now + 100, now, b, sizeof b, "Played"); assert(!strcmp(b, "Played today"));
+		when_text_at((unsigned)(now - 3 * 86400), now, b, sizeof b, "Played"); assert(!strcmp(b, "Played 3 days ago"));
+		when_text_at((unsigned)(now - 10 * 86400), now, b, sizeof b, "Played"); assert(!strcmp(b, "Played last week"));
+		when_text_at(1762300800u, now, b, sizeof b, "Played"); assert(!strcmp(b, "Played 5 Nov"));        /* 2025-11-05 */
+		when_text_at(1731110400u, now, b, sizeof b, "Played"); assert(!strcmp(b, "Played 9 Nov 2024"));   /* 400 days ago */
+		when_text_at(42998u, now, b, sizeof b, "Played"); assert(!strcmp(b, "Played earlier"));   /* pre-RTC-fix value */
+		when_text_at(42998u, 43100, b, sizeof b, "Played"); assert(!strcmp(b, "Played today"));  /* no clock at all */
 	}
 	printf("test_library: ok\n");
 	return 0;

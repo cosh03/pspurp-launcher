@@ -235,7 +235,8 @@ void tex_flush(Texture *t) {
 	if (t->pixels) sceKernelDcacheWritebackRange(t->pixels, t->stride * t->h * 4);
 }
 
-void gfx_scissor(int x, int y, int w, int h) { sceGuScissor(x, y, x + w, y + h); }
+/* this pspsdk's sceGuScissor takes width and height (end = x + w - 1; older SDKs took the end corner) */
+void gfx_scissor(int x, int y, int w, int h) { sceGuScissor(x, y, w, h); }
 void gfx_scissor_off(void) { sceGuScissor(0, 0, SCR_W, SCR_H); }
 
 /* ---- text ---- */
@@ -317,6 +318,24 @@ const char *text_fit(int face, const char *s, float max_w, char *out, int outlen
 	memcpy(out, s, cut);
 	memcpy(out + cut, ell, 4);
 	return out;
+}
+
+int text_break(int face, const char *s, float max_w) {
+	int adv8 = 0, sp = -1;
+	const char *p = s;
+	while (*p) {
+		const char *q = p;
+		unsigned c = utf8_next(&q);
+		int a = glyph(face, c)->adv8;
+		if ((adv8 + a) / 8.0f > max_w) {
+			if (c == ' ') return (int)(p - s);
+			return sp > 0 ? sp : p > s ? (int)(p - s) : (int)(q - s);
+		}
+		if (c == ' ') sp = (int)(p - s);
+		adv8 += a;
+		p = q;
+	}
+	return (int)(p - s);
 }
 
 /* one sprite from the font atlas (button glyphs) */

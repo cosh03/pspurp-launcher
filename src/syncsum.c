@@ -72,7 +72,9 @@ int syncsum_parse(const char *s, int len, SyncSummary *o) {
 	size_t l = strlen(h);
 	if (o->saves_backed_up > 0) { snprintf(h + l, hl - l, DOT "saves backed up"); l = strlen(h); }
 	if (o->saves_pushed > 0) { snprintf(h + l, hl - l, DOT "saves sent"); l = strlen(h); }
-	if (o->free_after_mb >= 0) snprintf(h + l, hl - l, DOT "%.1f GB free", o->free_after_mb / 1024.0);
+	/* as the launcher's card_mb_text: whole MB below 1 GB ("410 MB free", not "0.4 GB free") */
+	if (o->free_after_mb >= 1024) snprintf(h + l, hl - l, DOT "%.1f GB free", o->free_after_mb / 1024.0);
+	else if (o->free_after_mb >= 0) snprintf(h + l, hl - l, DOT "%.0f MB free", (double)o->free_after_mb);
 	return 0;
 }
 

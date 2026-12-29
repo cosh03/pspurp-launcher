@@ -52,6 +52,11 @@ int main(void) {
     pspurp_controls_label("pad:leftshoulder", buf, sizeof buf); CHECKS(buf, "Pad LB");
     pspurp_controls_label("tic:a", buf, sizeof buf); CHECKS(buf, "Button A");
     pspurp_controls_label("sys:stretch", buf, sizeof buf); CHECKS(buf, "Screen mode");
+    /* Godot InputMap actions: percent-decoded, ui_* without the prefix, known words keep their label */
+    pspurp_controls_label("act:move_left act:ui_accept", buf, sizeof buf); CHECKS(buf, "Move Left / Accept");
+    pspurp_controls_label("act:Pause_Menu act:pause act:open%20map", buf, sizeof buf); CHECKS(buf, "Pause Menu / Pause / Open Map");
+    pspurp_controls_label("act:ui_ act:%zz act:", buf, sizeof buf); CHECKS(buf, "Ui  / %zz / -");
+    CHECK(pspurp_action_has("key:z act:jump", "act", "JUMP"));
     pspurp_controls_label("key:space key:space key:space key:space key:space key:space key:space", buf, 12);
     CHECK(strlen(buf) == 11);   /* truncates, stays terminated */
 
@@ -66,6 +71,24 @@ int main(void) {
         }
         static const char *ids[] = { "love-keyboard", "love-wasd", "pico8-classic" };
         for (unsigned e = 0; e < 3; e++) { pspurp_controls_clear(&c); CHECK(pspurp_controls_fill(&c, ids[e], NULL)); CHECK(c.act[PCTL_START][0]); }
+        /* godot-default: no inputs (the game's own psp_map), only engine + name */
+        pspurp_controls_clear(&c);
+        CHECKS(pspurp_controls_default_preset("Godot"), "godot-default");
+        CHECK(pspurp_controls_fill(&c, "godot-default", NULL));
+        CHECKS(c.engine, "godot"); CHECK(c.name[0] && !c.stick[0]);
+        for (int i = 0; i < PCTL_N; i++) CHECK(!c.act[i][0] && !c.mouse_act[i][0]);
+        /* gamemaker-default: the same (controls.txt of the game or the player's own keys); the others map everything */
+        pspurp_controls_clear(&c);
+        CHECKS(pspurp_controls_default_preset("gamemaker"), "gamemaker-default");
+        CHECK(pspurp_controls_fill(&c, "gamemaker-default", NULL));
+        CHECKS(c.engine, "gamemaker"); CHECK(c.name[0] && !c.stick[0]);
+        for (int i = 0; i < PCTL_N; i++) CHECK(!c.act[i][0] && !c.mouse_act[i][0]);
+        static const char *gm[] = { "gamemaker-keyboard", "gamemaker-mouse", "gamemaker-gamepad" };
+        for (unsigned e = 0; e < 3; e++) {
+            pspurp_controls_clear(&c);
+            CHECK(pspurp_controls_fill(&c, gm[e], NULL)); CHECKS(c.engine, "gamemaker"); CHECK(c.stick[0]);
+            for (int i = 0; i < PCTL_N; i++) CHECK(c.act[i][0]);
+        }
         CHECK(!pspurp_controls_default_preset("nope"));
         pspurp_controls_clear(&c); CHECK(!pspurp_controls_fill(&c, "nope", NULL));
     }
@@ -96,6 +119,7 @@ int main(void) {
     {   char d2[300]; snprintf(d2, sizeof d2, "%s/", dir); CHECK(pspurp_controls_load(&c, d2, "pico8") == 1); }
     write_file(buf, "# empty\n");
     CHECK(pspurp_controls_load(&c, dir, "tic80") == 0); CHECK(c.source == PCTL_SRC_BUILTIN);
+    CHECK(pspurp_controls_load(&c, dir, "godot") == 0); CHECK(c.source == PCTL_SRC_BUILTIN); CHECKS(c.preset, "godot-default");
     snprintf(buf, sizeof buf, "rm -rf '%s'", dir); system(buf);
 
     /* stage 3: format round trip, safe write, .new fallback */

@@ -14,3 +14,6 @@ tests/test_home
 tools/kernel_functions/*.prx
 tests/test_remote
 tests/test_pending
+tests/test_awake
+tests/test_usb_watch
+tests/test_usb

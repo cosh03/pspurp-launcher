@@ -26,6 +26,8 @@
 #include "usb.h"
 #include "devlink.h"
 #include "wifilink.h"
+#include "pspurp_awake.h"
+#include "usb_watch.h"
 #include "pspurp_remote.h"
 #include "theme.h"
 #include "sfx.h"
@@ -77,6 +79,8 @@ static const SysInfo SYSINFO[] = {
 	{"tic80", "TIC-80", "TIC-80", 0x41A6F6},
 	{"ags", "AGS", "Adventure Game Studio", 0x3DBE8B},
 	{"renpy", "Ren'Py", "Ren'Py", 0xD06A6A},
+	{"godot", "Godot", "Godot Engine", 0x478CBF},
+	{"gamemaker", "GameMaker", "GameMaker", 0xB7D433},
 };
 static const SysInfo *sysinfo(const char *raw) {
 	for (unsigned i = 0; i < sizeof SYSINFO / sizeof *SYSINFO; i++)
@@ -88,11 +92,11 @@ static const char *game_short(const Game *g) { const SysInfo *s = sysinfo(g->sys
 static const char *game_long(const Game *g) { const SysInfo *s = sysinfo(g->system); return s ? s->longname : g->system; }
 
 /* filters: All, then SYS_* order */
-static const int FILTERS[] = {-1, SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_TIC80, SYS_BITSY, SYS_LOVE, SYS_AGS, SYS_RENPY};
-#define NFILTERS 11
+static const int FILTERS[] = {-1, SYS_RPGMAKER, SYS_GBA, SYS_GBGBC, SYS_NES, SYS_PICO8, SYS_TIC80, SYS_BITSY, SYS_LOVE, SYS_AGS, SYS_RENPY, SYS_GODOT, SYS_GAMEMAKER};
+#define NFILTERS (int)(sizeof FILTERS / sizeof FILTERS[0])
 static const char *filter_label(int f) { return f < 0 ? "All" : system_label(f); }
 static unsigned filter_rgb(int f) {
-	static const unsigned c[] = {0x4F8EF7, 0x8E6CF7, 0x6DBE45, 0xE4473F, 0xFFA300, 0xF2C94C, 0xE8558F, 0x41A6F6, 0x3DBE8B, 0xD06A6A, 0x6B7280};
+	static const unsigned c[] = {0x4F8EF7, 0x8E6CF7, 0x6DBE45, 0xE4473F, 0xFFA300, 0xF2C94C, 0xE8558F, 0x41A6F6, 0x3DBE8B, 0xD06A6A, 0x478CBF, 0xB7D433, 0x6B7280};
 	return f < 0 || f >= SYS_COUNT ? TH_ACCENT : c[f];
 }
 
@@ -139,8 +143,14 @@ static unsigned filt_t0;
 static int filt_anim;
 
 enum { P_NONE, P_DETAILS, P_SETTINGS, P_ERROR, P_SYSTEM, P_CONFIRM, P_HOWTO, P_SYNC };
+/* Settings: one scrolling list in 3 groups (Look · PC link · Advanced), rows in screen order */
 #define SETTINGS_ROWS 12
-enum { SR_BADGES, SR_SOUNDS, SR_LOGO, SR_P8BTN, SR_USB, SR_USB_AUTO, SR_WIFI, SR_CLOCK, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };
+enum { SR_BADGES, SR_LOGO, SR_SOUNDS,                 /* LOOK */
+       SR_USB, SR_USB_AUTO, SR_WIFI, SR_CLOCK,        /* PC LINK */
+       SR_P8BTN, SR_DEV, SR_DEBUG, SR_RELOAD, SR_SYSTEM };   /* ADVANCED */
+#define SETTINGS_GROUPS 3
+static const struct { const char *label; int first; } SET_GROUP[SETTINGS_GROUPS] = {
+	{"LOOK", SR_BADGES}, {"PC LINK", SR_USB}, {"ADVANCED", SR_P8BTN}};
 #define C_OK HEX(TH_OK, 255)
 #define C_WARN HEX(TH_ERROR, 255)
 
@@ -157,7 +167,28 @@ static unsigned power_t0;   /* last device_poll_power */
 static char err_title[160], err_what[80], err_path[300];
 static int dev_on;   /* developer mode as set (dev.txt); see dev_start for the cable rules */
 static SyncSummary sync_sum;   /* P_SYNC: the last sync's report */
-static int sync_scroll, sync_touched;
+static int sync_scroll, sync_touched;   /* sync_scroll: first shown row of sync_rows */
+/* the summary's list as screen rows: a problem or note too long for one row wraps to a second one (cut there) */
+#define SYNC_WIDE_W 346
+static struct { short li, off, len; } sync_rows[2 * SYNCSUM_LINES];   /* len -1: to the end, cut to fit */
+static int sync_nrows;
+static void sync_layout(void) {
+	sync_nrows = 0;
+	for (int i = 0; i < sync_sum.nlines; i++) {
+		const char *s = sync_sum.line[i].text;
+		int k = sync_sum.line[i].kind;
+		int r = sync_nrows++;
+		sync_rows[r].li = i, sync_rows[r].off = 0, sync_rows[r].len = -1;
+		if (k != SL_PROBLEM && k != SL_NOTE) continue;
+		int b = text_break(FACE_S, s, SYNC_WIDE_W), e = b;
+		while (s[e] == ' ') e++;
+		if (!s[e]) continue;
+		while (b > 0 && s[b - 1] == ' ') b--;
+		sync_rows[r].len = (short)b;
+		r = sync_nrows++;
+		sync_rows[r].li = i, sync_rows[r].off = (short)e, sync_rows[r].len = -1;
+	}
+}
 static unsigned badge_t0;   /* badges toggled: fade */
 static float badge_vis;     /* 0..1, follows st.badges */
 static unsigned grid_t0;    /* layout switch (Square) */
@@ -207,7 +238,7 @@ static int log_file_ok(int force) {
 	return !pw_woke_t || (int)(ms_now() - pw_woke_t) >= 1000;
 }
 /* One writer at a time, and only through log_wr: the PSP's FAT driver is not safe for two handles on one file
- * (HW 2026-12-04, ~/psp-easyrpg/fattest: 3 threads open/APPEND/close on one file lost 23% of the lines and
+ * (HW 2026-12-04, fattest: 3 threads open/APPEND/close on one file lost 23% of the lines and
  * leaked clusters; with a rename between them it left ghost directory entries, cross-linked the directory and
  * freed another file's cluster). The log thread, the main thread and the power callback all flush here; the
  * rotation (boot, and LOG_MAX during a session) renames under the same lock. A flush that can't get the lock
@@ -820,6 +851,7 @@ static float baseline_mid(int face, float mid) {
 }
 
 static void draw_icon(int icon, float x, float y, uint32_t c);
+static float panel_alpha(void);
 
 static int saves_present(const char *p) {
 	if (!p || !*p) return 0;
@@ -875,20 +907,7 @@ static void saves_quiesce(void) {
 }
 
 static void when_text(unsigned t, char *out, int len, const char *prefix) {
-	static const char *MON[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-	time_t nowt = time(NULL);
-	long days = ((long)nowt / 86400) - ((long)t / 86400);
-	if (days <= 0) snprintf(out, len, "%s today", prefix);
-	else if (days == 1) snprintf(out, len, "%s yesterday", prefix);
-	else if (days < 7) snprintf(out, len, "%s %ld days ago", prefix, days);
-	else if (days < 14) snprintf(out, len, "%s last week", prefix);
-	else {
-		time_t tt = t;
-		struct tm *tm = gmtime(&tt);
-		struct tm now_tm = *gmtime(&nowt);
-		if (tm->tm_year == now_tm.tm_year) snprintf(out, len, "%s %d %s", prefix, tm->tm_mday, MON[tm->tm_mon]);
-		else snprintf(out, len, "%s %d %s %d", prefix, tm->tm_mday, MON[tm->tm_mon], tm->tm_year + 1900);
-	}
+	when_text_at(t, (long long)time(NULL), out, len, prefix);
 }
 
 static void date_text(unsigned t, char *out, int len) {
@@ -1006,7 +1025,8 @@ static void draw_pill(float cx, float cy, const char *text, unsigned rgb, float 
 }
 
 /* placeholder card: system tint + title (2 lines max) + short system name */
-static void draw_placeholder(const Game *g, float x, float y, float w, float h, float bright, float alpha) {
+/* name_a: alpha of the system name at the bottom (the row's system badge takes that spot when shown) */
+static void draw_placeholder(const Game *g, float x, float y, float w, float h, float bright, float alpha, float name_a) {
 	unsigned rgb = game_rgb(g);
 	unsigned fill = mix_rgb(TH_SURFACE, rgb, 0.30f);
 	unsigned fb = mix_rgb(0, fill, bright);
@@ -1047,7 +1067,8 @@ static void draw_placeholder(const Game *g, float x, float y, float w, float h, 
 	}
 	uint32_t tc = with_alpha(mix_rgb(0, 0xFFFFFF, bright), alpha);
 	for (int i = 0; i < nl; i++) gfx_text(FACE_S, x + 10, baseline_top(FACE_S, y + 8 + 19 * i) - 3, line[i], tc, ALIGN_LEFT);
-	gfx_text(FACE_S, x + 10, baseline_mid(FACE_S, y + h - 16), game_short(g), with_alpha(mix_rgb(0, rgb, bright), alpha), ALIGN_LEFT);
+	if (name_a > 0)
+		gfx_text(FACE_S, x + 10, baseline_mid(FACE_S, y + h - 16), game_short(g), with_alpha(mix_rgb(0, rgb, bright), name_a), ALIGN_LEFT);
 }
 
 static void draw_cover(int gi, float cx, float cy, float scale, float bright, float alpha, int selected) {
@@ -1065,7 +1086,9 @@ static void draw_cover(int gi, float cx, float cy, float scale, float bright, fl
 	unsigned age = 0;
 	const Texture *t = cover_get(gi, &cst, &age);
 	float fade = t ? clamp01(age / 160.0f) : 0;
-	if (fade < 1) draw_placeholder(g, x, y, w, h, bright, alpha);
+	/* system badge visibility (unselected covers): the placeholder's own system name fades out under it */
+	float bvis = badge_vis > 0 && !selected && wsel < 0.5f ? (1 - wsel * 2) * badge_vis : 0;
+	if (fade < 1) draw_placeholder(g, x, y, w, h, bright, alpha, alpha * (1 - bvis));
 	if (t) {
 		int b = (int)(bright * 255);
 		gfx_tex(t, x, y, w, h, RGBA(b, b, b, (int)(fade * alpha * 255)), scale != 1.0f);
@@ -1083,11 +1106,13 @@ static void draw_cover(int gi, float cx, float cy, float scale, float bright, fl
 		gfx_rect(x - 2, y, 2, h, fc);
 		gfx_rect(x + w, y, 2, h, fc);
 	}
-	if (badge_vis > 0 && !selected && wsel < 0.5f) {
+	if (bvis > 0) {
 		const char *lab = game_short(g);
-		float bw = (int)text_width(FACE_D, lab) + 8, ba = alpha * (1 - wsel * 2) * badge_vis;
+		float bw = (int)text_width(FACE_D, lab) + 8, ba = alpha * bvis;
+		/* dims with its cover when the row fades back (a game starting); normal neighbours (0.7) keep it bright */
+		float bd = clamp01(bright / 0.70f);
 		gfx_rect(x + 6, y + 62, bw, 12, HEX(TH_SHADOW, (int)(255 * ba)));
-		gfx_rrect(x + 5, y + 61, bw, 12, 2, with_alpha(game_rgb(g), ba));
+		gfx_rrect(x + 5, y + 61, bw, 12, 2, with_alpha(mix_rgb(0, game_rgb(g), bd), ba));
 		gfx_text(FACE_D, x + 5 + bw / 2, baseline_mid(FACE_D, y + 67), lab, HEX(TH_BG, (int)(255 * ba)), ALIGN_CENTER);
 	}
 }
@@ -1207,7 +1232,10 @@ static void draw_row(const int *v, int n, float p, int selidx, float xoff, float
 static void info_line(const Game *g, char *rest, int len, int with_save) {
 	char item[96] = "";
 	if (g->played) when_text(g->played, item, sizeof item, "Played");
-	else if (g->info[0]) snprintf(item, sizeof item, "%s", g->info);
+	else {   /* the system's name is drawn just before: an older library's info repeating it drops it */
+		const char *info = info_without_system(info_without_system(g->info, game_long(g)), game_short(g));
+		if (info[0]) snprintf(item, sizeof item, "%s", info);
+	}
 	rest[0] = 0;
 	if (item[0]) snprintf(rest, len, "  \xC2\xB7  %s", item);
 	if (with_save && g->save_state == 1) {
@@ -1369,7 +1397,8 @@ static void draw_home(void) {
 		if (text_prev >= 0 && t < 80) draw_title_info(text_prev, la * (1 - t / 80.0f), 0);
 		else draw_title_info(text_game, la * (text_prev >= 0 ? clamp01((t - 80) / 100.0f) : 1), 0);
 	}
-	draw_footer(1);
+	/* an open panel has its own hints: the home footer fades out under it and back in as it closes */
+	if (!panel || panel_alpha() < 1) draw_footer(panel ? 1 - panel_alpha() : 1);
 }
 
 static void draw_message(const char *big, const char *small) {
@@ -1390,6 +1419,15 @@ static void draw_message(const char *big, const char *small) {
 	if (busy)
 		for (int i = 0; i < 3; i++)
 			gfx_rect(232 + i * 7, y + (two ? 50 : 24), 3, 3, (int)(now_ms / 300) % 3 == i ? C_ACCENT : HEX(TH_SEL, 255));
+}
+
+/* library message screens (no library / empty): START still opens Settings (USB drive, WiFi link, Reload) */
+static void draw_lib_message(const char *big, const char *small) {
+	draw_message(big, small);
+	float x = 16, y = baseline_mid(FACE_S, 254);
+	uint32_t ic = C_ACCENT;
+	x += btn_pill(FACE_I, "START", x, 254, ic, ALIGN_LEFT) + 6;
+	gfx_text(FACE_S, x, y, "Settings", C_MUTED, ALIGN_LEFT);
 }
 
 static void card(float x0, float y0, float x1, float y1, unsigned accent, float a, float rise) {
@@ -1452,7 +1490,8 @@ static const char *action_label(const StagedItem *it) {
 static void sys_line(float y, const char *label, const char *value, uint32_t vc, float a) {
 	char fit[200];
 	gfx_text(FACE_S, 56, baseline_top(FACE_S, y), label, col_alpha(C_MUTED, a), ALIGN_LEFT);
-	gfx_text(FACE_M, 176, baseline_top(FACE_M, y - 2), text_fit(FACE_M, value, 248, fit, sizeof fit), col_alpha(vc, a), ALIGN_LEFT);
+	/* same ascent (font_data.h): label and value share one baseline */
+	gfx_text(FACE_M, 176, baseline_top(FACE_M, y), text_fit(FACE_M, value, 248, fit, sizeof fit), col_alpha(vc, a), ALIGN_LEFT);
 }
 
 static void draw_system_panel(float a, float rise, unsigned acc) {
@@ -1473,7 +1512,7 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 	         how[0] ? "  \xC2\xB7  " : "", how);
 	sys_line(y += 22, "Permanent", v, perm == PERM_YES ? C_OK : C_TEXT2, a);
 	if (dev.battery_percent >= 0)
-		snprintf(v, sizeof v, "%d %%%s", dev.battery_percent, DEVICE_CHARGER(&dev) ? "  \xC2\xB7  charger connected" : "  \xC2\xB7  on battery");
+		snprintf(v, sizeof v, "%d%%%s", dev.battery_percent, DEVICE_CHARGER(&dev) ? "  \xC2\xB7  charger connected" : "  \xC2\xB7  on battery");
 	else snprintf(v, sizeof v, "%s", DEVICE_CHARGER(&dev) ? "No battery  \xC2\xB7  charger connected" : "Unknown");
 	sys_line(y += 22, "Battery", v, C_TEXT2, a);
 	if (dev.ms_total_mb > 0) { char f1[16], f2[16];
@@ -1494,8 +1533,8 @@ static void draw_system_panel(float a, float rise, unsigned acc) {
 		}
 		hint(ICON_CROSS, 232, 230 + rise, "Choose", a);
 	} else {
-		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), "PSPURP on your computer reads this from the", col_alpha(C_MUTED, a), ALIGN_LEFT);
-		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 19), "memory stick (device.json).", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), "PSPURP on your PC reads this from the", col_alpha(C_MUTED, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 19), "Memory Stick (device.json).", col_alpha(C_MUTED, a), ALIGN_LEFT);
 	}
 	hint(ICON_CIRCLE, 352, 230 + rise, "Back", a);
 }
@@ -1519,7 +1558,7 @@ static void draw_confirm_panel(float a, float rise, unsigned acc) {
 		"PSP's system files. If the power is cut while it",
 		"works, the PSP may no longer start.",
 		"Follow its screens: it asks again before it",
-		"writes. Keep the memory stick in.",
+		"writes. Keep the Memory Stick in.",
 	};
 	/* Infinity, as confirmed on a PSP Street with PRO 6.60: PRO Update first; Infinity's first run installs
 	 * it, the second run's Configuration page picks the CFW; then a full power cycle */
@@ -1539,16 +1578,16 @@ static void draw_confirm_panel(float a, float rise, unsigned acc) {
 	/* live values (polled every 0.5 s while this screen is open), each condition in its own colour */
 	int ok = battery_ok(it);
 	int chg = DEVICE_CHARGER(&dev), lvl = dev.battery_percent >= it->min_battery;
-	if (dev.battery_percent >= 0) snprintf(v, sizeof v, "Battery %d %%", dev.battery_percent);
+	if (dev.battery_percent >= 0) snprintf(v, sizeof v, "Battery %d%%", dev.battery_percent);
 	else snprintf(v, sizeof v, "Battery unknown");
 	gfx_text(FACE_M, 56, baseline_top(FACE_M, y), v, col_alpha(lvl ? C_OK : C_WARN, a), ALIGN_LEFT);
 	gfx_text(FACE_M, 196, baseline_top(FACE_M, y), chg ? "Charger: connected" : "Charger: not connected",
 	         col_alpha(chg ? C_OK : C_WARN, a), ALIGN_LEFT);
 	if (!ok) {
-		if (!chg && !lvl) snprintf(v, sizeof v, "Plug in the charger and charge to at least %d %%.", it->min_battery);
+		if (!chg && !lvl) snprintf(v, sizeof v, "Plug in the charger and charge to at least %d%%.", it->min_battery);
 		else if (!chg) snprintf(v, sizeof v, "Plug in the charger (the battery level is fine).");
 		else if (dev.battery_percent < 0) snprintf(v, sizeof v, "The battery level can't be read.");
-		else snprintf(v, sizeof v, "Charge to at least %d %% (the charger is in).", it->min_battery);
+		else snprintf(v, sizeof v, "Charge to at least %d%% (the charger is in).", it->min_battery);
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, y + 24), text_fit(FACE_S, v, 368, fit, sizeof fit), col_alpha(C_WARN, a), ALIGN_LEFT);
 	} else
 		hint(ICON_CROSS, 232, 230 + rise, "Start it", a);
@@ -1569,7 +1608,7 @@ static void draw_howto_panel(float a, float rise) {
 	int n = 0;
 	if (staged_is_updater(it)) {
 		/* Infinity steps, as confirmed on hardware (PSP Street, PRO, 6.60) */
-		snprintf(l2, sizeof l2, "2. Game \xC2\xBB Memory Stick \xC2\xBB %s: installs it.", name);
+		snprintf(l2, sizeof l2, "2. Game \xE2\x80\xBA Memory Stick \xE2\x80\xBA %s: installs it.", name);
 		lines[n++] = "1. Run PRO Update (your CFW's installer) first.";
 		lines[n++] = l2;
 		lines[n++] = "3. Start it again. In Configuration, pick PRO";
@@ -1577,7 +1616,7 @@ static void draw_howto_panel(float a, float rise) {
 		lines[n++] = "4. Turn the PSP fully off and on.";
 		lines[n++] = "It runs without Fast Recovery.";
 	} else {
-		snprintf(l2, sizeof l2, "Game \xC2\xBB Memory Stick \xC2\xBB %s", name);
+		snprintf(l2, sizeof l2, "Game \xE2\x80\xBA Memory Stick \xE2\x80\xBA %s", name);
 		lines[n++] = "The launcher can't start it from here. In the";
 		lines[n++] = "PSP menu open";
 		lines[n++] = l2;
@@ -1587,7 +1626,7 @@ static void draw_howto_panel(float a, float rise) {
 	for (int i = 0; i < n; i++, y += 18)
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, y), text_fit(FACE_S, lines[i], 372, fit, sizeof fit),
 		         col_alpha(i < 5 ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
-	snprintf(v, sizeof v, "Charger in, battery at least %d %%.", it->min_battery);
+	snprintf(v, sizeof v, "Charger in, battery at least %d%%.", it->min_battery);
 	gfx_text(FACE_S, 56, baseline_top(FACE_S, 172 + rise), v, col_alpha(C_WARN, a), ALIGN_LEFT);
 	if (howto_why[0])
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, 194 + rise), text_fit(FACE_S, howto_why, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
@@ -1613,6 +1652,8 @@ static const char *game_engine(const Game *g) {
 	case SYS_LOVE: return "love";
 	case SYS_TIC80: return "tic80";
 	case SYS_AGS: return "ags";
+	case SYS_GODOT: return "godot";
+	case SYS_GAMEMAKER: return "gamemaker";
 	case SYS_GBA: case SYS_GBGBC: case SYS_NES: return "retro";
 	default: return NULL;
 	}
@@ -1645,6 +1686,8 @@ static void open_controls(const Game *g) {
 	e->has_actions_file = ctl_read(p, e->actions, CE_ACTIONS_MAX) > 0;
 	snprintf(p, sizeof p, "%s/controls-auto.cfg", det_dir);
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_auto(e, e->out);
+	snprintf(p, sizeof p, "%s/controls-base.cfg", det_dir);
+	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_base(e, e->out);
 	snprintf(p, sizeof p, "%s/controls-seen.txt", det_dir);
 	if (ctl_read(p, e->out, CE_OUT_MAX) > 0) ce_set_seen(e, e->out);
 	snprintf(p, sizeof p, "%s/controls-used.txt", det_dir);
@@ -1657,9 +1700,9 @@ static void open_controls(const Game *g) {
 	}
 	e->out[0] = 0;
 	ce_init(e, &det_c);
-	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, seen %d, used %d, rmp %d, game %d (%d unmapped)", g->id,
+	logf_("controls %s: %s %s; editor %s, %d actions%s, %d presets, auto %d, base %d, seen %d, used %d, rmp %d, game %d (%d unmapped)", g->id,
 	      own ? "controls.cfg" : "default", det_c.preset[0] ? det_c.preset : "-", e->engine, e->n_act,
-	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->n_seen, e->n_used_raw, e->n_rmp,
+	      e->has_actions_file ? "" : " (no actions file)", e->npl, e->has_auto, e->has_base, e->n_seen, e->n_used_raw, e->n_rmp,
 	      e->n_game, ce_game_unmapped(e));
 	det_ctl = 1;
 	sfx_play(SFX_SELECT);
@@ -1712,7 +1755,7 @@ static void ctl_input(unsigned pressed, int rep_ud, int rep_lr) {
 	if (r == CE_BACK) { ctl_leave(); sfx_play(SFX_BACK); return; }
 	if (view != e->view) { sfx_play(SFX_SELECT); return; }
 	if (gsel != e->g_sel) { sfx_play(SFX_MOVE); return; }
-	if (strstr(e->msg, "too big")) sfx_play(SFX_ERROR);
+	if (e->msg_err) sfx_play(SFX_ERROR);
 	else if (e->presets_len != saved || (k & PSP_CTRL_CROSS && edits != e->edits)) sfx_play(SFX_SELECT);
 	else if (edits != e->edits || pl != e->pl_sel) sfx_play(SFX_TOGGLE);
 	else if (list && !e->list) sfx_play(SFX_BACK);
@@ -1783,7 +1826,7 @@ static void draw_ctl_map(float x0, float y0, float a, unsigned acc, int sel) {
 	gfx_rect(cx - 36, y0 + 12, 72, 42, edge);
 	gfx_rect(cx - 35, y0 + 13, 70, 40, HEX(TH_BG, (int)(255 * a)));
 	gfx_text(FACE_I, cx, baseline_mid(FACE_I, y0 + 26), "STICK", col_alpha(C_MUTED, a), ALIGN_CENTER);
-	gfx_text(FACE_I, cx, baseline_mid(FACE_I, y0 + 38), det_c.stick[0] ? det_c.stick : "default", col_alpha(C_TEXT, a), ALIGN_CENTER);
+	gfx_text(FACE_I, cx, baseline_mid(FACE_I, y0 + 38), ce_stick_label(det_c.stick), col_alpha(C_TEXT, a), ALIGN_CENTER);
 	/* d-pad */
 	float dx = x0 + 19, dy = y0 + 26;
 	AT(PCTL_UP, dx - 3, dy - 11, 7, 8);
@@ -1858,7 +1901,7 @@ static void draw_ctl_rows(const CtlEdit *e, float a, float rise, unsigned acc) {
 	char v[160], fit[200];
 	int btn = e->cur < PCTL_N ? e->cur : e->last_btn, on_map = e->cur < PCTL_N;
 	gfx_text(FACE_S, CR_X, baseline_mid(FACE_S, 64 + rise), pspurp_ctl_glyphs[btn], col_alpha(on_map ? C_ACCENT : C_MUTED, a), ALIGN_LEFT);
-	ctl_value(det_c.act[btn], v, sizeof v);
+	ctl_value(ce_value(e, btn), v, sizeof v);   /* a Godot button controls.cfg leaves empty: the game's own map */
 	text_sh(FACE_M, CR_X, baseline_top(FACE_M, 72 + rise), text_fit(FACE_M, v, CR_R - CR_X, fit, sizeof fit),
 	        col_alpha(on_map ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 	gfx_rect(CR_X, 96 + rise, CR_R - CR_X, 1, HEX(TH_SEL, (int)(255 * a)));
@@ -1869,9 +1912,9 @@ static void draw_ctl_rows(const CtlEdit *e, float a, float rise, unsigned acc) {
 		const char *name = row == CE_ROW_RESET && !e->has_auto ? "Reset to default" : names[r];
 		gfx_text(FACE_S, CR_X + 10, baseline_mid(FACE_S, mid), name, col_alpha(sel ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 		v[0] = 0;
-		if (row == CE_ROW_STICK) snprintf(v, sizeof v, "%s", det_c.stick[0] ? det_c.stick : "default");
+		if (row == CE_ROW_STICK) snprintf(v, sizeof v, "%s", ce_stick_label(det_c.stick));
 		else if (row == CE_ROW_PRESET) ctl_text(v, e->npl ? e->pl[e->pl_sel].name : "-", sizeof v);
-		else if (row == CE_ROW_SYSTEM) snprintf(v, sizeof v, "locked");
+		else if (row == CE_ROW_SYSTEM) snprintf(v, sizeof v, "Locked");
 		if (!v[0]) continue;
 		int arrows = sel && (row == CE_ROW_STICK || row == CE_ROW_PRESET);
 		float vr = CR_R - (arrows ? 10 : 2), vmax = row == CE_ROW_PRESET ? 96 : 70;
@@ -1917,12 +1960,12 @@ static void draw_ctl_game(const Game *g, const CtlEdit *e, float a, float rise, 
 	}
 	section(56, 50 + rise, "GAME CONTROLS", a);
 	int bad = ce_game_unmapped(e);
-	if (!e->n_game) snprintf(b, sizeof b, "nothing known yet");
+	if (!e->n_game) snprintf(b, sizeof b, "Nothing known yet");
 	else if (bad) snprintf(b, sizeof b, "%d not mapped", bad);
-	else snprintf(b, sizeof b, "all mapped");
+	else snprintf(b, sizeof b, "All mapped");
 	gfx_text(FACE_S, 424, baseline_mid(FACE_S, 50 + rise), b, bad ? warn : col_alpha(C_MUTED, a), ALIGN_RIGHT);
 	if (!e->n_game) {
-		gfx_text(FACE_S, 56, baseline_top(FACE_S, 80 + rise), "PSPURP on your computer lists the game's controls here", col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		gfx_text(FACE_S, 56, baseline_top(FACE_S, 80 + rise), "PSPURP on your PC lists the game's controls here", col_alpha(C_TEXT2, a), ALIGN_LEFT);
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, 99 + rise), "after Detect, or keys it asks for while you play.", col_alpha(C_TEXT2, a), ALIGN_LEFT);
 		return;
 	}
@@ -1986,9 +2029,9 @@ static void draw_controls_page(const Game *g, float a, float rise, unsigned acc)
 	draw_ctl_map(56, 104 + rise, a, acc, sel);
 	if (e->n_game && !e->list) {   /* the game view's summary, and how to get there */
 		int bad = ce_game_unmapped(e);
-		if (bad) snprintf(b, sizeof b, "%d game control%s unmapped", bad, bad == 1 ? "" : "s");
+		if (bad) snprintf(b, sizeof b, "%d game control%s not mapped", bad, bad == 1 ? "" : "s");
 		else snprintf(b, sizeof b, "Game controls all mapped");
-		if (text_width(FACE_S, b) > 152) snprintf(b, sizeof b, bad ? "%d unmapped" : "All mapped", bad);
+		if (text_width(FACE_S, b) > 152) snprintf(b, sizeof b, bad ? "%d not mapped" : "All mapped", bad);
 		gfx_text(FACE_S, 56, baseline_top(FACE_S, 182 + rise), b, bad ? HEX(TH_WARN, (int)(255 * a)) : col_alpha(C_MUTED, a), ALIGN_LEFT);
 		float w = btn_pill(FACE_I, "SELECT", 56, 205 + rise, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		gfx_text(FACE_S, 56 + w + 6, baseline_mid(FACE_S, 205 + rise), "Game controls", col_alpha(C_TEXT2, a), ALIGN_LEFT);
@@ -2028,7 +2071,7 @@ static void draw_controls_page(const Game *g, float a, float rise, unsigned acc)
 	else draw_ctl_rows(e, a, rise, acc);
 	/* footer: the last action's message, else what the keys do here */
 	const char *left = "", *xl = 0, *ol = "Back";
-	if (e->list == CE_LIST_PICK) { xl = "Set"; ol = "Cancel"; left = "L / R page"; }
+	if (e->list == CE_LIST_PICK) { xl = "Set"; ol = "Cancel"; left = e->list_n > CE_LIST_VIS ? "L / R page" : ""; }
 	else if (e->list) left = "These can't change";
 	else if (e->cur < PCTL_N) { xl = "Change"; left = "D-pad: pick a button"; }
 	else if (e->cur == CE_ROW_STICK) { xl = "Next"; left = "Left / Right: stick mode"; }
@@ -2037,11 +2080,43 @@ static void draw_controls_page(const Game *g, float a, float rise, unsigned acc)
 	else if (e->cur == CE_ROW_RESET) { xl = "Reset"; left = e->has_auto ? "To the detected mapping" : "To the engine default"; }
 	else xl = "Show";
 	if (e->msg[0]) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), text_fit(FACE_S, e->msg, 168, fit, sizeof fit),
-	                        with_alpha(strstr(e->msg, "too big") ? TH_ERROR : acc, a), ALIGN_LEFT);
+	                        with_alpha(e->msg_err ? TH_ERROR : acc, a), ALIGN_LEFT);
 	else if (left[0]) gfx_text(FACE_S, 56, baseline_mid(FACE_S, 230 + rise), text_fit(FACE_S, left, 168, fit, sizeof fit),
 	                           col_alpha(C_MUTED, a), ALIGN_LEFT);
 	if (xl) hint(ICON_CROSS, 232, 230 + rise, xl, a);
 	hint(ICON_CIRCLE, 330, 230 + rise, ol, a);
+}
+
+/* Settings list geometry: group headers (16 px) before each group's first row, rows of 18 px, in a 142 px window
+ * above the help line; the window scrolls (eased) to keep the selected row, and its group header when it is the
+ * group's first row, in view */
+#define SET_VIEW_Y 60
+#define SET_VIEW_H 142
+#define SET_ROW_H 18
+#define SET_HEAD_H 16
+static float set_from, set_to;
+static unsigned set_t0;
+static int set_snap = 1;   /* next settings_scroll() jumps (the panel just opened) */
+static int settings_row_y(int r) {   /* content y of row r */
+	int g = 0;
+	while (g + 1 < SETTINGS_GROUPS && SET_GROUP[g + 1].first <= r) g++;
+	return (g + 1) * SET_HEAD_H + r * SET_ROW_H;
+}
+static int settings_content_h(void) { return settings_row_y(SETTINGS_ROWS - 1) + SET_ROW_H; }
+static float settings_scroll(void) {
+	float cur = set_from + (set_to - set_from) * ease_out((now_ms - set_t0) / 140.0f);
+	int r = panel_row < 0 ? 0 : panel_row >= SETTINGS_ROWS ? SETTINGS_ROWS - 1 : panel_row, first = 0;
+	for (int g = 0; g < SETTINGS_GROUPS; g++) first |= SET_GROUP[g].first == r;
+	float want = set_to, lo = settings_row_y(r) - (first ? SET_HEAD_H : 0), hi = settings_row_y(r) + SET_ROW_H;
+	float mx = settings_content_h() - SET_VIEW_H;
+	if (r == SETTINGS_ROWS - 1) hi = settings_content_h();
+	if (lo < want) want = lo;
+	if (hi > want + SET_VIEW_H) want = hi - SET_VIEW_H;
+	if (want > mx) want = mx;
+	if (want < 0) want = 0;
+	if (set_snap) { set_snap = 0; set_from = set_to = cur = want; set_t0 = now_ms - 1000; }
+	else if (want != set_to) { set_from = cur; set_to = want; set_t0 = now_ms; }
+	return cur;
 }
 
 static void draw_panel(void) {
@@ -2095,45 +2170,69 @@ static void draw_panel(void) {
 		section(56, 50 + rise, "SETTINGS", a);
 		gfx_text(FACE_I, 56 + text_width(FACE_D, "SETTINGS") + 8, baseline_mid(FACE_I, 50 + rise), "v" PSPURP_VERSION, col_alpha(C_MUTED, a), ALIGN_LEFT);
 		hint(ICON_CIRCLE, 360, 50 + rise, "Close", a);
-		static const char *ROWS[SETTINGS_ROWS] = {"Show system badges", "Interface sounds", "Show the phoenix logo", "PICO-8 buttons", "Connect as USB drive",
-		                                          "PC link when the cable is in", "WiFi link (cable out)", "Sync clock with PC", "Developer mode",
-		                                          "Detailed logs", "Reload library", "System"};
+		static const char *ROWS[SETTINGS_ROWS] = {
+			[SR_BADGES] = "Show system badges", [SR_SOUNDS] = "Interface sounds", [SR_LOGO] = "Show the phoenix logo",
+			[SR_P8BTN] = "PICO-8 buttons", [SR_USB] = "Connect as USB drive", [SR_USB_AUTO] = "PC link when the cable is in",
+			[SR_WIFI] = "WiFi link (cable out)", [SR_CLOCK] = "Sync clock with PC", [SR_DEV] = "Developer mode",
+			[SR_DEBUG] = "Detailed logs", [SR_RELOAD] = "Reload library", [SR_SYSTEM] = "System"};
 		const char *HELP[SETTINGS_ROWS] = {
-			"System name on each cover.",
-			"Soft blips when you move, choose and go back.",
-			"The phoenix next to PSPURP in the top bar.",
-			st.p8_primary ? "Cross = PICO-8 O (primary), Circle = PICO-8 X."
-			              : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
-			"USB storage now (file manager, big copies). Back to the link after Eject.",
-			"Cable in: PSPURP on your PC syncs over the link, no USB mode.",
-			"Cable out: link to PSPURP on your PC over WiFi.",
-			"PSPURP on your PC sets the PSP's clock and time zone.",
-			"Link with shell, console and crash logs. L+R+Select.",
-			"Launcher and players log more. Always on in developer mode.",
-			"Read the library from the Memory Stick again.",
-			"Model, firmware, CFW, battery, CFW installers.",
+			[SR_BADGES] = "System name on each cover.",
+			[SR_SOUNDS] = "Soft blips when you move, choose and go back.",
+			[SR_LOGO] = "The phoenix next to PSPURP in the top bar.",
+			[SR_P8BTN] = st.p8_primary ? "Cross = PICO-8 O (primary), Circle = PICO-8 X."
+			                           : "Cross = PICO-8 X, Circle = PICO-8 O, as printed.",
+			[SR_USB] = "USB drive now, for big copies. Eject: back to the link.",
+			[SR_USB_AUTO] = "Cable in: PSPURP on your PC syncs without USB mode.",
+			[SR_WIFI] = "Cable out: link to PSPURP on your PC over WiFi.",
+			[SR_CLOCK] = "PSPURP on your PC sets the PSP's clock and time zone.",
+			[SR_DEV] = "Link with shell, console and crash logs. L+R+Select.",
+			[SR_DEBUG] = "Launcher and players log more. On in developer mode.",
+			[SR_RELOAD] = "Read the library from the Memory Stick again.",
+			[SR_SYSTEM] = "Model, firmware, CFW, battery, CFW installers.",
 		};
+		float top = SET_VIEW_Y + (int)rise, off = settings_scroll();
+		if (settings_content_h() > SET_VIEW_H) {   /* pixel scrollbar: the list is taller than its window */
+			float bh = SET_VIEW_H * SET_VIEW_H / (float)settings_content_h();
+			float by = top + (SET_VIEW_H - bh) * off / (settings_content_h() - SET_VIEW_H);
+			gfx_rect(432, top, 2, SET_VIEW_H, HEX(TH_SEL, (int)(255 * a)));
+			gfx_rect(432, (int)by, 2, (int)bh, col_alpha(C_ACCENT, a));
+		}
+		gfx_scissor(42, (int)top, 396, SET_VIEW_H);
+		for (int gi = 0; gi < SETTINGS_GROUPS; gi++) {
+			float hy = top + settings_row_y(SET_GROUP[gi].first) - SET_HEAD_H - off;
+			if (hy + SET_HEAD_H < top || hy > top + SET_VIEW_H) continue;
+			float mid = hy + SET_HEAD_H / 2.0f + 1, lw = text_width(FACE_D, SET_GROUP[gi].label);
+			section(56, mid, SET_GROUP[gi].label, a);
+			gfx_rect(56 + lw + 6, (int)mid, 368 - lw - 6, 1, HEX(TH_SEL, (int)(255 * a)));
+		}
 		for (int i = 0; i < SETTINGS_ROWS; i++) {
-			float y = 58 + i * 12 + rise;   /* 12 rows of 12 px above the help line (y 210) */
-			if (i == panel_row) sel_row(52, y, 376, 12, a);
-			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + 6.0f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
+			float y = top + settings_row_y(i) - off;
+			if (y + SET_ROW_H < top || y > top + SET_VIEW_H) continue;
+			if (i == panel_row) sel_row(52, y, 376, SET_ROW_H, a);
+			gfx_text(FACE_M, 66, baseline_mid(FACE_M, y + SET_ROW_H / 2.0f), ROWS[i], col_alpha(i == panel_row ? C_TEXT : C_TEXT2, a), ALIGN_LEFT);
 			const char *v = i == SR_BADGES ? (st.badges ? "On" : "Off") : i == SR_SOUNDS ? (st.sounds ? "On" : "Off")
 			              : i == SR_LOGO ? (st.logo ? "On" : "Off")
 			              : i == SR_USB_AUTO ? (st.link_auto ? "On" : "Off") : i == SR_WIFI ? (wifilink_wanted() ? (wifilink_loaded() ? "On (running)" : "On") : "Off") : i == SR_CLOCK ? (st.clock_sync ? "On" : "Off") : i == SR_DEV ? (dev_on ? "On" : "Off")
 			              : i == SR_DEBUG ? (dev_on ? "On (developer mode)" : st.debug ? "On" : "Off")
 			              : i == SR_P8BTN ? (st.p8_primary ? "Primary on Cross" : "Match symbols")
 			              : i == SR_SYSTEM ? device_model_name(dev.model) : NULL;
-			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + 6.0f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
+			if (v) gfx_text(FACE_M, 416, baseline_mid(FACE_M, y + SET_ROW_H / 2.0f), v, col_alpha(C_MUTED, a), ALIGN_RIGHT);
 		}
+		gfx_scissor_off();
 		if (panel_row >= 0 && panel_row < SETTINGS_ROWS)
 			gfx_text(FACE_S, 56, baseline_mid(FACE_S, 210 + rise), text_fit(FACE_S, HELP[panel_row], 368, fit, sizeof fit),
 			         col_alpha(C_ACCENT, a), ALIGN_LEFT);
 		gfx_rect(56, 219 + rise, 368, 1, HEX(TH_SEL, (int)(255 * a)));
 		int nsys = 0;
 		for (int f = 0; f < SYS_COUNT; f++) nsys += filter_count(f) > 0;
-		char l3[160];
-		snprintf(l3, sizeof l3, "%s%s%d game%s, %d system%s", ms_free, ms_free[0] ? "  \xC2\xB7  " : "Library  \xC2\xB7  ",
-		         lib.count, lib.count == 1 ? "" : "s", nsys, nsys == 1 ? "" : "s");
+		char l3[200];
+		/* "Memory Stick · 1.2 GB free of 3.7 GB · 14 games, 6 systems"; the label goes first when that is too wide */
+		for (int lab = 1; lab >= 0; lab--) {
+			snprintf(l3, sizeof l3, "%s%s%s%d game%s, %d system%s", ms_free[0] && lab ? "Memory Stick  \xC2\xB7  " : "",
+			         ms_free, ms_free[0] ? "  \xC2\xB7  " : "Library  \xC2\xB7  ", lib.count, lib.count == 1 ? "" : "s", nsys,
+			         nsys == 1 ? "" : "s");
+			if (text_width(FACE_S, l3) <= 368) break;
+		}
 		gfx_text(FACE_S, 56, 236 + rise, text_fit(FACE_S, l3, 368, fit, sizeof fit), col_alpha(C_MUTED, a), ALIGN_LEFT);
 	} else if (panel == P_SYSTEM) {
 		draw_system_panel(a, rise, acc);
@@ -2171,18 +2270,24 @@ static void draw_panel(void) {
 		static const char *KIND[] = {"added", "updated", "removed", "to PC", "problem", ""};
 		const unsigned KC[] = {TH_OK, TH_ACCENT, TH_WARN, TH_TEXT2, TH_ERROR, TH_DIM};
 		const int VIS = 6;
-		for (int i = 0; i < VIS && sync_scroll + i < sm->nlines; i++) {
-			int li = sync_scroll + i, k = sm->line[li].kind;
+		for (int i = 0; i < VIS && sync_scroll + i < sync_nrows; i++) {
+			int r = sync_scroll + i, li = sync_rows[r].li, k = sm->line[li].kind;
 			float y = baseline_top(FACE_S, 114 + i * 17 + rise);
-			gfx_text(FACE_S, 60, y, MARK[k], with_alpha(KC[k], a), ALIGN_LEFT);
-			gfx_text(FACE_S, 74, y, text_fit(FACE_S, sm->line[li].text, 280, fit, sizeof fit), col_alpha(k == SL_NOTE ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
-			gfx_text(FACE_S, 420, y, KIND[k], with_alpha(KC[k], a), ALIGN_RIGHT);
+			const char *s = sm->line[li].text + sync_rows[r].off;
+			if (!sync_rows[r].off) gfx_text(FACE_S, 60, y, MARK[k], with_alpha(KC[k], a), ALIGN_LEFT);
+			/* problems and notes are sentences: the full width (the "!" mark and colour already say problem),
+			 * wrapped to a second row (sync_layout) */
+			int wide = k == SL_PROBLEM || k == SL_NOTE;
+			char part[sizeof sm->line[0].text];
+			if (sync_rows[r].len >= 0) { snprintf(part, sizeof part, "%.*s", sync_rows[r].len, s); s = part; }
+			gfx_text(FACE_S, 74, y, text_fit(FACE_S, s, wide ? SYNC_WIDE_W : 280, fit, sizeof fit), col_alpha(k == SL_NOTE ? C_TEXT2 : C_TEXT, a), ALIGN_LEFT);
+			if (!wide) gfx_text(FACE_S, 420, y, KIND[k], with_alpha(KC[k], a), ALIGN_RIGHT);
 		}
 		if (!sm->nlines) gfx_text(FACE_S, 60, baseline_top(FACE_S, 114 + rise), "No games changed.", col_alpha(C_MUTED, a), ALIGN_LEFT);
-		if (sm->nlines > VIS) {   /* pixel scrollbar */
+		if (sync_nrows > VIS) {   /* pixel scrollbar */
 			int th = 100, tw = 3, x = 428, y0 = 114 + (int)rise;
 			gfx_rect(x, y0, tw, th, HEX(TH_SEL, (int)(255 * a)));
-			int kh = th * VIS / sm->nlines, ky = y0 + (th - kh) * sync_scroll / (sm->nlines - VIS);
+			int kh = th * VIS / sync_nrows, ky = y0 + (th - kh) * sync_scroll / (sync_nrows - VIS);
 			gfx_rect(x, ky, tw, kh, col_alpha(C_ACCENT, a));
 		}
 		/* auto-close countdown: a thin bar that empties over 4 s, until a scroll stops it */
@@ -2196,7 +2301,7 @@ static void draw_panel(void) {
 		gfx_rect(62, 92 + rise, 2, 5, HEX(TH_BG, (int)(255 * a)));
 		gfx_rect(62, 99 + rise, 2, 2, HEX(TH_BG, (int)(255 * a)));
 		text_sh(FACE_L, 78, baseline_top(FACE_L, 88 + rise), text_fit(FACE_L, err_title, 346, fit, sizeof fit), col_alpha(C_TEXT, a), ALIGN_LEFT);
-		gfx_text(FACE_M, 56, baseline_top(FACE_M, 120 + rise), err_what, col_alpha(C_TEXT2, a), ALIGN_LEFT);
+		gfx_text(FACE_M, 56, baseline_top(FACE_M, 120 + rise), text_fit(FACE_M, err_what, 368, fit, sizeof fit), col_alpha(C_TEXT2, a), ALIGN_LEFT);
 		/* middle-ellipsize the path: keep the start and the last two parts */
 		const char *p = err_path;
 		if (text_width(FACE_S, p) > 368) {
@@ -2223,13 +2328,14 @@ static void read_ms_space(void) {
 	double cl = (double)info.sector_size * info.sectors_per_cluster;
 	double fr = info.free_clusters * cl / (1024.0 * 1024), tot = info.max_clusters * cl / (1024.0 * 1024);
 	char f1[16], f2[16];
-	snprintf(ms_free, sizeof ms_free, "Memory Stick  \xC2\xB7  %s free of %s", card_mb_text(f1, sizeof f1, fr), card_mb_text(f2, sizeof f2, tot));
+	snprintf(ms_free, sizeof ms_free, "%s free of %s", card_mb_text(f1, sizeof f1, fr), card_mb_text(f2, sizeof f2, tot));
 }
 
 /* ---------------------------------------------------------------- launching */
 static void open_panel(int p, int row) {
 	ctl_leave();   /* the Controls page writes its changes whenever the panel changes or closes */
 	sfx_play(p == P_ERROR ? SFX_ERROR : panel && !panel_closing ? SFX_SELECT : SFX_OPEN);
+	if (p == P_SETTINGS && (panel != P_SETTINGS || panel_closing)) set_snap = 1;
 	panel = p;
 	panel_closing = 0;
 	panel_row = row;
@@ -2360,7 +2466,7 @@ static void start_installer(const StagedItem *it) {
 /* While connected the PC owns the Memory Stick: no ms0: access at all (no covers, logs, state, saves checks).
  * It ends when the PC lets go (eject / power-off: the host connection drops), the cable is pulled, or
  * Circle (twice while the PC still has it). Then the library is read again and the home screen shows it. */
-static unsigned usb_t0, usb_poll_t, usb_warn_t, power_tick_t;
+static unsigned usb_t0, usb_poll_t, usb_warn_t;
 static int power_locked;
 static int usb_host_seen, usb_lost, usb_last_st = -1;
 static char usb_why[64];
@@ -2567,6 +2673,7 @@ static void sync_check(void) {
 	logf_("sync: summary %s: %s", sm->stamp, sm->headline);
 	snprintf(st.sync_stamp, sizeof st.sync_stamp, "%s", sm->stamp);
 	state_store();
+	sync_layout();
 	sync_scroll = sync_touched = 0;
 	now_ms = ms_now();   /* at start-up the frame clock has not run yet: the 4 s start now */
 	open_panel(P_SYNC, 0);
@@ -2701,11 +2808,13 @@ static void draw_usb(void) {
 	gfx_rect(229, iy, 6, 10, with_alpha(c, pulse));
 	gfx_rect(245, iy, 6, 10, with_alpha(c, pulse));
 	gfx_rect(237, iy + 36, 6, 10, with_alpha(c, pulse));
-	text_sh(FACE_L, 240, baseline_top(FACE_L, iy + 56), "Connected to PC", C_TEXT, ALIGN_CENTER);
+	/* the title follows the state: the PC has not taken the drive yet = waiting (the status says what is on) */
+	int conn = usb_host_seen || usb_remote;
+	text_sh(FACE_L, 240, baseline_top(FACE_L, iy + 56), conn ? "Connected to PC" : "Waiting for the PC", C_TEXT, ALIGN_CENTER);
 	/* the PSP can't see the PC's reads/writes (usbstor reports no activity: state stays 222, no events),
 	 * so the connected state gets a gentle "ready" animation instead of a fake progress: three pixel
 	 * dots stepping after the status line */
-	const char *stl = usb_remote ? "Don't unplug the cable" : usb_host_seen ? "Your PC can sync now" : "Waiting for the PC";
+	const char *stl = usb_remote ? "Don't unplug the cable" : usb_host_seen ? "Your PC can sync now" : "USB drive mode is on";
 	float sw = text_width(FACE_M, stl), sx = (int)(240 - (sw + 24) / 2);
 	gfx_text(FACE_M, sx, baseline_top(FACE_M, iy + 80), stl, usb_host_seen ? C_TEXT : C_TEXT2, ALIGN_LEFT);
 	for (int i = 0; i < 3; i++) {
@@ -3261,8 +3370,8 @@ static void link_watch(int held) {
 }
 /* pspurp-link over WiFi (wifilink.c): link.ini wifi=1, cable out -> link (user mode) + pspurp_wnet.prx */
 static void wifi_watch(int held) {
-	static unsigned t;
-	static int failed, gen;
+	static unsigned t, fail_t;
+	static int failed, gen;   /* failed: pspurp_wnet starts that failed in a row (retried with a back-off) */
 	static int stuck_logged;
 	if (wifilink_poll()) {   /* Settings Off: pspurp_wnet still shutting its network down (bounded: the UI never waits) */
 		if (wifilink_stuck() && !stuck_logged) { stuck_logged = 1; logf_("wifi: %s", wifilink_error()); }
@@ -3291,22 +3400,38 @@ static void wifi_watch(int held) {
 		failed = 0;
 		return;
 	}
-	if (wifilink_loaded() || failed || held) return;
+	/* pspurp_wnet's main thread ended by itself (net libraries gone after a sleep, no wifi.key ...): unload it and
+	 * start it again like a failed start, so a dev run never stays without a link until PSPURP restarts */
+	if (wifilink_ended()) {
+		wifilink_stop_async();
+		failed++; fail_t = now_ms;
+		logf_("wifi: pspurp_wnet ended by itself (see wnet.log); again in %u s", wifi_retry_ms(failed) / 1000);
+		return;
+	}
+	if (wifilink_loaded() || held) return;
+	/* a failed start is tried again (30 s, doubling up to 5 min) for as long as the link is wanted; not when the
+	 * link itself cannot load (link_failed: not retried until PSPURP restarts) */
+	if (failed && (link_failed || now_ms - fail_t < wifi_retry_ms(failed))) return;
 	if (!devlink_loaded()) link_start("wifi");
-	if (!devlink_loaded()) { failed = 1; logf_("wifi: no link (%s)", link_err); return; }
+	if (!devlink_loaded()) { failed++; fail_t = now_ms; logf_("wifi: no link (%s)", link_err); return; }
 	int r = wifilink_start();
-	if (r < 0) { failed = 1; logf_("wifi: %s", wifilink_error()); return; }
-	logf_("wifi: pspurp_wnet started (log: PSPURPLINK/wnet.log)");
+	if (r < 0) { failed++; fail_t = now_ms; logf_("wifi: %s; again in %u s", wifilink_error(), wifi_retry_ms(failed) / 1000); return; }
+	logf_("wifi: pspurp_wnet started%s (log: PSPURPLINK/wnet.log)", failed ? " (retry)" : "");
+	failed = 0;
 }
 
 /* the link is up with the cable in, but no PC answered on it (no PSPURP app / relay: Windows, a plain Linux):
  * after 10 s the old USB storage connect, once per plug-in, so the PC still sees the card. The link stays loaded
  * (the storage swap takes it off the bus and puts it back after the eject), so a PC app started later finds it. */
 static int link_nohost;          /* the fallback ran for this plug-in: top-bar hint */
+static unsigned link_replug_t;   /* the last software re-plug (link_replug_watch) */
 static void link_nohost_watch(int held) {
 	static unsigned t, up_t;
 	static int answered;
 	if (!st.link_auto || !devlink_loaded() || usb_mode || held || starting) return;
+	/* right after a software re-plug the cable bit can be missing: that is no new plug-in (it would allow the USB
+	 * drive fallback again). signed: the stamp can be ahead of now_ms */
+	if (link_replug_t) { if ((int)(now_ms - link_replug_t) < 2000) return; link_replug_t = 0; }
 	if (now_ms - t < 250) return;
 	t = now_ms;
 	int cable = (sceUsbGetState() & USB_ST_CABLE) != 0;
@@ -3321,6 +3446,46 @@ static void link_nohost_watch(int held) {
 		link_nohost = 1;
 		logf_("link: no PC answered -> usb storage (usb %03X)", sceUsbGetState());
 		usb_enter("no pc answered");
+	}
+}
+/* the PC lost the link although the cable stayed in: back as a new plug (rules: usb_watch.h), and launcher.log says
+ * when the cable or the PC went away and for how long. pspurp-link only: PSPLink's USB is restarted by power_frame. */
+static void link_replug_watch(int held) {
+	static UsbWatch w;
+	static unsigned on_t;     /* the last "on again" */
+	static int on_pending;    /* its number of tries, until the link has stayed on the bus for 3 s: a failed "on" must
+	                           * not leave it off (every second, from the 6th try once a minute) */
+	int s = sceUsbGetState();
+	int ours = devlink_loaded() && !devlink_launcher_owns_sleep() && !usb_mode && !log_block && !starting && !held &&
+	           !pw_asleep && !pw_suspending && !pw_switch_t;
+	if (on_pending) {
+		if (!ours) { on_pending = 0; return; }   /* a sleep or USB drive mode puts the link back by itself */
+		int dt = (int)(now_ms - on_t);   /* signed: the stamp can be ahead of now_ms */
+		if (s & USB_ST_ACTIVATED) { if (dt >= 3000) on_pending = 0; }
+		else if (dt >= (on_pending <= 5 ? 1000 : 60000)) {
+			int r = usb_replug_on();
+			on_t = now_ms;
+			logf_("link: USB was off the bus after the re-plug (usb %03X): on again %08X, try %d", s, (unsigned)r, on_pending++);
+		}
+		if (on_pending && !(s & USB_ST_ACTIVATED)) return;
+	}
+	int ev = uw_step(&w, ours && (s & USB_ST_ACTIVATED) && !wifilink_connected() && !xfer_copying(),
+	                 (s & USB_ST_CABLE) != 0, (s & USB_ST_HOST) != 0, now_ms);
+	if (ev == UW_CABLE_IN) logf_("link: cable in (usb %03X)", s);
+	else if (ev == UW_CABLE_OUT) logf_("link: cable out, or no contact (usb %03X)", s);
+	else if (ev == UW_LOST) logf_("link: the PC lost us, the cable is still in (usb %03X)", s);
+	else if (ev == UW_BACK && w.gone_ms) logf_("link: a PC has us again after %u ms, %d re-plugs (usb %03X)", w.gone_ms, w.tries, s);
+	else if (ev == UW_BACK) logf_("link: a PC has us (usb %03X)", s);
+	else if (ev == UW_REPLUG) {
+		int off = usb_replug_off();
+		if (off < 0) { logf_("link: no PC with the cable in: re-plug %d refused %08X (usb %03X)", w.tries, (unsigned)off, s); return; }
+		main_at = "link: re-plug";
+		sceKernelDelayThread(100000);
+		int r = 0, sleeping = pw_suspending || pw_asleep || pw_switch_t;   /* then pspurp-link raises it after the wake */
+		if (!sleeping) { r = usb_replug_on(); on_pending = 1; }
+		on_t = link_replug_t = ms_now();
+		logf_("link: no PC with the cable in: re-plugged in software, try %d (usb %03X, %s %08X)", w.tries, s,
+		      sleeping ? "going to sleep" : "on again", (unsigned)r);
 	}
 }
 /* top bar: the link could not start (missing / broken PSP/GAME/PSPURPLINK), or no PC answered on it; cable in */
@@ -3435,6 +3600,41 @@ static int xfer_showing(void) {
 	return (xw.state == XS_DONE && age < 2500) || (xw.state == XS_ERROR && age < 6000);
 }
 static int xfer_copying(void) { return xw_have && xw.state == XS_ACTIVE && (int)(now_ms - xw_change_t) < 30000; }
+
+/* no auto sleep while the PC uses us (USB storage, a copy, a connected PC, developer mode, a WiFi dev run whose hotspot
+ * went away: src/pspurp_awake.h). The screen may still dim and turn off (TICK_SUSPEND only resets the sleep timer, not
+ * the backlight one). A thread of its own: the main loop stands still while the HOME menu is open or the card is busy.
+ * wifi_wanted is read by the main thread before the start (it reads link.ini once). */
+static int awake_thread(SceSize args, void *argp) {
+	unsigned pc_t = 0, tick_t = 0;
+	int was = AWAKE_NO;
+	AwakeCopy copy = {0};
+	for (;;) {
+		sceKernelDelayThread(1000000);
+		if (pw_suspending) continue;   /* going to sleep / not back yet: nothing here gets in its way */
+		unsigned answer_t = link_host_t, now = ms_now();   /* this order: a stamp ahead of now is not "recent" */
+		int loaded = devlink_loaded(), wifi = wifilink_connected();
+		int up = wifi || (loaded && (sceUsbGetState() & USB_ST_CABLE));
+#ifdef PSPURP_XFER_SCREEN_TEST   /* PPSSPP has no link: the made-up batch of xfer_poll */
+		loaded = up = 1;
+#endif
+		const volatile struct xfer_status *s = &devlink_xs;
+		if (wifi) pc_t = now ? now : 1;   /* not now | 1: that can be ahead of now */
+		AwakeIn a = { usb_mode, dev_on, loaded, up, answer_t,
+		              awake_copy(&copy, loaded && s->magic == XS_MAGIC && s->state == XS_ACTIVE, s->seq, now),
+		              st.link_auto && wifilink_wanted(), pc_t, now };
+		int why = awake_wanted(&a);
+		if (!why != !was && !usb_mode) { logf_("power: auto sleep %s", awake_why(why)); was = why; }
+		if (why && now - tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_SUSPEND); tick_t = now; }
+	}
+	return 0;
+}
+static void awake_start(void) {
+	wifilink_wanted();
+	SceUID th = sceKernelCreateThread("pspurp awake", awake_thread, 0x14, 0x2000, PSP_THREAD_ATTR_USER, NULL);
+	int r = th >= 0 ? sceKernelStartThread(th, 0, NULL) : th;
+	if (r < 0) logf_("power: awake thread %08X: auto sleep not held", (unsigned)r);
+}
 static void mb_text(char *out, int n, unsigned long long b) {
 	if (b >= 100ULL << 20) snprintf(out, n, "%.0f MB", b / 1048576.0);
 	else if (b >= 1ULL << 20) snprintf(out, n, "%.1f MB", b / 1048576.0);
@@ -3499,15 +3699,19 @@ static void draw_xfer(void) {
 	}
 	gfx_text(FACE_S, 408, baseline_mid(FACE_S, 160), t, C_MUTED, ALIGN_RIGHT);
 	gfx_rect(72, 172, 336, 1, HEX(TH_SEL, 255));
-	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 190), "Don't unplug the cable or switch the PSP off.", C_ACCENT, ALIGN_CENTER);
+	/* the WiFi link (cable out) copies too: no cable to keep in then */
+	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 190), !link_cable && wifilink_loaded() ? "Keep the WLAN switch on and the PSP awake."
+	         : "Don't unplug the cable or switch the PSP off.", C_ACCENT, ALIGN_CENTER);
 }
 
 static void draw_toast(void) {
 	if (!toast[0] || now_ms - toast_t0 > 3500) return;
 	float a = clamp01((3500 - (now_ms - toast_t0)) / 300.0f) * clamp01((now_ms - toast_t0) / 150.0f);
-	float w = (int)(text_width(FACE_S, toast) + 28) & ~1;
+	char fit[200];
+	const char *s = text_fit(FACE_S, toast, 440, fit, sizeof fit);   /* stays inside the 480 px screen */
+	float w = (int)(text_width(FACE_S, s) + 28) & ~1;
 	gfx_frame(240 - w / 2, 206, w, 24, 1, col_alpha(C_EDGE, a), HEX(TH_BAR_BG, (int)(245 * a)), 2, col_alpha(C_SHADOW, a));
-	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 218), toast, col_alpha(C_TEXT, a), ALIGN_CENTER);
+	gfx_text(FACE_S, 240, baseline_mid(FACE_S, 218), s, col_alpha(C_TEXT, a), ALIGN_CENTER);
 }
 
 /* ---------------------------------------------------------------- input */
@@ -3561,7 +3765,7 @@ static void handle_input(const Input *in) {
 		}
 		if (panel == P_SYNC) {
 			if (in->rep_ud) {
-				int mx = sync_sum.nlines > 6 ? sync_sum.nlines - 6 : 0, s2 = sync_scroll + in->rep_ud;
+				int mx = sync_nrows > 6 ? sync_nrows - 6 : 0, s2 = sync_scroll + in->rep_ud;
 				sync_touched = 1;
 				if (s2 >= 0 && s2 <= mx && s2 != sync_scroll) { sync_scroll = s2; sfx_play(SFX_MOVE); }
 			} else if (in->pressed & ~(PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_LEFT | PSP_CTRL_RIGHT)) close_panel();
@@ -3846,15 +4050,17 @@ static int card_warn_input(const Input *in) {
 static void draw_card_warn(void) {
 	static const char *l[] = { "This Memory Stick has no free space left.",
 	                           "If you did not fill it, a crash marked its free space as used.",
-	                           "Connect the PSP to PSPURP on your computer:",
-	                           "Check the memory stick, then Repair (USB drive mode)." };
+	                           "Connect the PSP to PSPURP on your PC:",
+	                           "Check the Memory Stick, then Repair (USB drive mode)." };
 	gfx_rect(0, 0, SCR_W, SCR_H, HEX(0, 160));
 	float w = 452, h = 150, x = 240 - w / 2, y = 136 - h / 2;
 	gfx_frame(x, y, w, h, 2, HEX(TH_ERROR, 255), C_PANEL, 3, C_SHADOW);
 	text_sh(FACE_L, 240, baseline_top(FACE_L, y + 12), "Memory Stick needs a repair", C_TEXT, ALIGN_CENTER);
 	for (int i = 0; i < 4; i++)
 		gfx_text(FACE_M, 240, baseline_top(FACE_M, y + 44 + i * 20), l[i], i < 2 ? C_TEXT2 : C_TEXT, ALIGN_CENTER);
-	gfx_text(FACE_S, 240, baseline_top(FACE_S, y + h - 22), "Cross / Circle: continue", C_MUTED, ALIGN_CENTER);
+	/* the same button hint as the panels (Cross, Circle and START all close it) */
+	float hw = 19 + text_width(FACE_S, "Continue");
+	hint(ICON_CROSS, (int)(240 - hw / 2), y + h - 15, "Continue", 1);
 }
 
 int main(int argc, char *argv[]) {
@@ -3944,6 +4150,7 @@ int main(int argc, char *argv[]) {
 	/* the cable watch: loads the link (user mode) or, in developer mode, notices a link that failed to start */
 	if (st.link_auto && !devlink_loaded()) { usb_auto_arm(); logf_("link: cable watch armed (bus only, state %03X)", usb_state()); }
 	if (dev_on) logf_("boot: after dev start (link when the cable is in: %s)", st.link_auto ? "on" : "off");
+	awake_start();
 	unsigned boot_frames = 0;
 
 	while (!exit_requested) {
@@ -3963,9 +4170,7 @@ int main(int argc, char *argv[]) {
 		}
 		if (state_dirty && !usb_mode && !log_block && !pw_hold && !pw_asleep && now_ms - state_retry_t >= 1000 && lib.count) state_store();
 		Input in;
-		/* connected (USB storage, or PSPLink in developer mode): no auto sleep; the screen may still dim and turn off
-		   (TICK_SUSPEND only resets the sleep timer, not the backlight one) */
-		if ((usb_mode || (devlink_loaded() && (dev_on || link_connected()))) && now_ms - power_tick_t >= 5000) { scePowerTick(PSP_POWER_TICK_SUSPEND); power_tick_t = now_ms; }
+
 		if (usb_mode) {
 			read_input(&in);
 			if (!usb_frame(in.pressed)) {
@@ -4000,6 +4205,7 @@ int main(int argc, char *argv[]) {
 		xfer_poll();
 		link_watch(held);
 		link_nohost_watch(held);
+		link_replug_watch(held);
 		wifi_watch(held);
 		if (!held) {   /* journal: the PC's acks (host0: at once, journal.ack every 5 s while linked), state changes */
 			static unsigned t_ack, t_st;
@@ -4068,21 +4274,22 @@ int main(int argc, char *argv[]) {
 		gfx_begin(HEX(BG_BOTTOM, 255));
 		main_at = "draw";
 		hud_left = 200; hud_right = 464;   /* draw_home narrows this around the filter pill and counter */
-		if (lib_status == LIB_MISSING || lib_status == LIB_BAD || lib_status == LIB_NOMEM)
-			draw_message("Library not found", "Sync this Memory Stick with PSPURP on your computer");
-		else if (!lib.count)
-			draw_message("No games yet", "Add games with PSPURP on your computer");
+		if (lib_status == LIB_MISSING) draw_lib_message("Library not found", "Sync this Memory Stick with PSPURP on your PC");
+		else if (lib_status == LIB_BAD) draw_lib_message("Library can't be read", "Sync again with PSPURP on your PC");
+		else if (lib_status == LIB_NOMEM) draw_lib_message("Library too big to load", "Remove some games with PSPURP on your PC");
+		else if (!lib.count) draw_lib_message("No games yet", "Add games with PSPURP on your PC");
 		else
 #ifdef PSPURP_USB_SCREEN_TEST   /* PPSSPP has no USB storage: render the Connected to PC screen instead */
 			draw_usb();
 #else
 			draw_home();
 #endif
-		if (panel) draw_panel();
-		draw_toast();
+		/* top-bar link badges: under the panels' scrim like the rest of the top bar */
 		if (devlink_loaded() && (dev_on || link_connected())) draw_link_badge();
 		else if (link_failed && link_cable && st.link_auto) draw_nolink_badge("NO PC LINK");
 		else if (link_nohost && link_cable && st.link_auto && devlink_loaded()) draw_nolink_badge("NO PC ANSWER");
+		if (panel) draw_panel();
+		draw_toast();
 		unsigned bt = now_ms - boot_t0;
 		draw_xfer();   /* the PC copying files over the link: on top of everything but the splash */
 		if (card_warn) draw_card_warn();

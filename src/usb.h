@@ -29,6 +29,11 @@ int usb_ms_lost(void);
  * callback: no waiting, no Memory Stick I/O), start it again ~1.2 s after the wake (out: the codes, for the log) */
 int usb_dev_sleep(void);
 int usb_dev_down(void);
+/* a new plug for the PC, in software: the link off the bus, ~100 ms later on again. Main thread only (usb_connect and
+ * usb_stop_all run there too). off: < 0 = refused, nothing touched. on: 0 = done, 1 = still / already on the bus,
+ * < 0 = failed: the link is off the bus until a later try works. */
+int usb_replug_off(void);
+int usb_replug_on(void);
 void usb_dev_wake(char *out, int len);
 
 /* a clean USB restart point: every function deactivated, the storage, usbhostfs and bus drivers stopped,

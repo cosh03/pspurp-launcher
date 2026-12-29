@@ -16,10 +16,12 @@ static char last_err[96];
 static volatile int net_up __attribute__((aligned(4)));
 /* pspurp_wnet's phase ("ph=0x<addr>", an older wnet leaves 0): 1 inside sceUtilityLoadNetModule (it holds the module
  * manager, so a sceKernelStopModule of ours waits until that call returns; 2026-12-11 Slim: it never did, and the
- * Settings Off froze the launcher), 2 running, 3 tearing down */
+ * Settings Off froze the launcher), 2 running, 3 tearing down, 4 its main thread ended without a stop request (a
+ * wnet from before 2026-12-19 never says 4) */
 static volatile int net_phase __attribute__((aligned(4)));
 int wifilink_connected(void) { return mod >= 0 && net_up; }
 int wifilink_phase(void) { return mod >= 0 ? net_phase : 0; }
+int wifilink_ended(void) { return mod >= 0 && !stopping && net_phase == 4; }
 
 int wifilink_wanted(void) {
 	if (wanted >= 0) return wanted;

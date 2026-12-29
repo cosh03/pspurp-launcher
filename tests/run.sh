@@ -17,3 +17,9 @@ gcc -std=gnu99 -Wall -Wno-unused -Wno-format-truncation -g -fsanitize=address,un
 make -s -C tests/controls
 gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -Itests/remote_stub -o tests/test_remote tests/test_remote.c
 ./tests/test_remote
+gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -o tests/test_awake tests/test_awake.c
+./tests/test_awake
+gcc -std=gnu99 -Wall -Wno-unused -g -fsanitize=address,undefined -o tests/test_usb_watch tests/test_usb_watch.c
+./tests/test_usb_watch
+gcc -std=gnu99 -Wall -Wno-unused -Wno-format-truncation -g -fsanitize=address,undefined -Itests/usb_stub -o tests/test_usb tests/test_usb.c
+./tests/test_usb
